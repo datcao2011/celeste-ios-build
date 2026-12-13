@@ -402,7 +402,7 @@ build_patched_sdl_prebuilt() {
 		fi
 	fi
 	cd SDL2 || cd_fail
-	apply_patch "$script_dir/patches/SDL-gamecontroller.patch"
+	apply_patch "$script_dir/patches/SDL-virtualpad.patch"
 	if ! xcodebuild -project Xcode/SDL/SDL.xcodeproj -target "Static Library-iOS" -config Release -sdk iphoneos \
 		GCC_PREPROCESSOR_DEFINITIONS='$GCC_PREPROCESSOR_DEFINITIONS SDL_MAIN_HANDLED=1'; then
 		error "failed to build patched SDL2"
