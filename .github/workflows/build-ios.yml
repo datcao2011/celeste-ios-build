@@ -93,22 +93,43 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           # Mono provides msbuild and .NET Framework reference assemblies needed by the legacy Xamarin.iOS project
           # and by the decompiled net452 Celeste build.
           if ! command -v mono >/dev/null 2>&1; then
             brew install mono
           fi
-          if ! command -v msbuild >/dev/null 2>&1; then
-            echo "msbuild not found on PATH; checking Mono install..."
-            if [ -x /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild ]; then
-              echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
-            fi
-          fi
+
           # Ensure dotnet is available for ilspycmd / dotnet publish.
           if ! command -v dotnet >/dev/null 2>&1; then
-            brew install dotnet
+            brew install dotnet-sdk || brew install dotnet
           fi
-          echo "PATH=$PATH"
+
+          # Locate msbuild (may be installed but not on PATH).
+          if ! command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild not found on PATH; searching common locations..."
+            MONO_PREFIX=""
+            if command -v brew >/dev/null 2>&1; then
+              MONO_PREFIX="$(brew --prefix mono 2>/dev/null || true)"
+            fi
+            for candidate in \
+              /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild \
+              "${MONO_PREFIX}/bin/msbuild" \
+              "$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")/msbuild" \
+              /opt/homebrew/bin/msbuild \
+              /usr/local/bin/msbuild; do
+              if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+                echo "Found msbuild at: $candidate"
+                dirname "$candidate" >> "$GITHUB_PATH"
+                export PATH="$(dirname "$candidate"):$PATH"
+                break
+              fi
+            done
+          fi
+
+          echo "mono=$(command -v mono || true)"
+          echo "msbuild=$(command -v msbuild || true)"
+          echo "dotnet=$(command -v dotnet || true)"
 
       - name: Verify toolchain
         shell: bash
@@ -117,16 +138,58 @@ jobs:
           command -v git
           command -v dotnet
           command -v mono
+
           # msbuild may have been added to PATH in the previous step; resolve it.
           if ! command -v msbuild >/dev/null 2>&1; then
-            if [ -x /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild ]; then
-              export PATH="/Library/Frameworks/Mono.framework/Versions/Current/bin:$PATH"
-              echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+            echo "msbuild not on PATH; searching..."
+            MONO_PREFIX=""
+            if command -v brew >/dev/null 2>&1; then
+              MONO_PREFIX="$(brew --prefix mono 2>/dev/null || true)"
             fi
+            for candidate in \
+              /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild \
+              "${MONO_PREFIX}/bin/msbuild" \
+              "$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")/msbuild" \
+              /opt/homebrew/bin/msbuild \
+              /usr/local/bin/msbuild; do
+              if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+                echo "Found msbuild at: $candidate"
+                export PATH="$(dirname "$candidate"):$PATH"
+                echo "$(dirname "$candidate")" >> "$GITHUB_PATH"
+                break
+              fi
+            done
           fi
-          command -v msbuild
-          msbuild --version || true
+
+          echo "=== tool versions ==="
+          git --version
+          mono --version | head -n 2 || true
           dotnet --version
+
+          if command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild=$(command -v msbuild)"
+            msbuild --version || true
+          else
+            echo "::error title=msbuild not found::msbuild was not found on PATH after searching common locations."
+            echo "mono is at: $(command -v mono)"
+            echo "Mono prefix: ${MONO_PREFIX:-n/a}"
+            echo "Search results:"
+            find /Library/Frameworks/Mono.framework -name 'msbuild*' 2>/dev/null | head -n 30 || true
+            find /opt/homebrew -name 'msbuild' 2>/dev/null | head -n 30 || true
+            find /usr/local -name 'msbuild' 2>/dev/null | head -n 30 || true
+            exit 1
+          fi
+
+          # Check for Xamarin.iOS targets (informational; may not be present on macos-26).
+          XAM_TARGETS="/Library/Frameworks/Mono.framework/External/xbuild/Xamarin/iOS/Xamarin.iOS.CSharp.targets"
+          if [ -f "$XAM_TARGETS" ]; then
+            echo "Xamarin.iOS targets found: $XAM_TARGETS"
+          else
+            echo "::warning title=Xamarin.iOS targets not found::Legacy Xamarin.iOS targets not found at $XAM_TARGETS. The msbuild step may fail on this runner image if Xamarin.iOS is unavailable."
+            find /Library/Frameworks -name 'Xamarin.iOS.CSharp.targets' 2>/dev/null | head -n 20 || true
+            find /opt/homebrew -name 'Xamarin.iOS.CSharp.targets' 2>/dev/null | head -n 20 || true
+            ls -la /Library/Frameworks/Mono.framework/External/xbuild/Xamarin/ 2>/dev/null || true
+          fi
 
       - name: Download Celeste game package
         shell: bash
