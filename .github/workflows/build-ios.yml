@@ -318,31 +318,47 @@ jobs:
             ls -la /Library/Frameworks/Mono.framework/External/xbuild/Xamarin/ 2>/dev/null || true
           fi
 
+      - name: Cache Celeste game input
+        id: cache-celeste
+        uses: actions/cache@v4
+        with:
+          path: .cache/celeste-game
+          # Bump v1 -> v2 if you need to replace the Celeste zip contents.
+          key: celeste-game-input-v1
+
       - name: Download Celeste game package
+        if: steps.cache-celeste.outputs.cache-hit != 'true'
         shell: bash
         env:
           DOWNLOAD_URL: ${{ secrets.CELESTE_GAME_ZIP_URL }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/celeste_dl"
+          mkdir -p .cache/celeste-game
           echo "Downloading Celeste game package..."
-          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/celeste_dl/celeste.zip" "$DOWNLOAD_URL"
+          curl -fL --retry 3 --retry-delay 5 -o .cache/celeste-game/celeste.zip "$DOWNLOAD_URL"
 
-          mkdir -p "$RUNNER_TEMP/celeste_game"
-          ditto -x -k "$RUNNER_TEMP/celeste_dl/celeste.zip" "$RUNNER_TEMP/celeste_game/extracted"
+          rm -rf .cache/celeste-game/extracted
+          mkdir -p .cache/celeste-game/extracted
+          ditto -x -k .cache/celeste-game/celeste.zip .cache/celeste-game/extracted
+          rm -f .cache/celeste-game/celeste.zip
 
+      - name: Locate Celeste game
+        shell: bash
+        run: |
+          set -euo pipefail
           # Locate the directory containing Celeste.exe (zip may have a single top-level folder).
           CELESTE_DIR=""
-          if [ -f "$RUNNER_TEMP/celeste_game/extracted/Celeste.exe" ]; then
-            CELESTE_DIR="$RUNNER_TEMP/celeste_game/extracted"
+          if [ -f ".cache/celeste-game/extracted/Celeste.exe" ]; then
+            CELESTE_DIR="$(cd .cache/celeste-game/extracted && pwd)"
           else
-            CELESTE_DIR="$(find "$RUNNER_TEMP/celeste_game/extracted" -maxdepth 4 -type f -name 'Celeste.exe' -print -quit | xargs -I{} dirname "{}")"
+            CELESTE_DIR="$(find .cache/celeste-game/extracted -maxdepth 4 -type f -name 'Celeste.exe' -print -quit | xargs -I{} dirname "{}")"
+            [ -n "$CELESTE_DIR" ] && CELESTE_DIR="$(cd "$CELESTE_DIR" && pwd)"
           fi
 
           if [ -z "$CELESTE_DIR" ] || [ ! -f "$CELESTE_DIR/Celeste.exe" ]; then
-            echo "::error title=Invalid Celeste package::Could not find Celeste.exe in the downloaded zip. Make sure the zip contains an unmodified FNA-based Celeste install."
-            echo "Zip contents (top levels):"
-            find "$RUNNER_TEMP/celeste_game/extracted" -maxdepth 3 -print | head -n 200 || true
+            echo "::error title=Invalid Celeste package::Could not find Celeste.exe in the cached/downloaded Celeste package. Make sure the zip contains an unmodified FNA-based Celeste install."
+            echo "Contents (top levels):"
+            find .cache/celeste-game/extracted -maxdepth 3 -print | head -n 200 || true
             exit 1
           fi
 
@@ -357,20 +373,35 @@ jobs:
             fi
           done
 
+      - name: Cache FMOD libraries
+        id: cache-fmod
+        uses: actions/cache@v4
+        with:
+          path: .cache/fmod-libs
+          # Bump v1 -> v2 if you need to replace the FMOD zip contents.
+          key: fmod-ios-libs-1.10.09-v1
+
       - name: Download FMOD iOS libraries
+        if: steps.cache-fmod.outputs.cache-hit != 'true'
         shell: bash
         env:
           DOWNLOAD_URL: ${{ secrets.FMOD_LIBS_ZIP_URL }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/fmod_dl"
+          mkdir -p .cache/fmod-libs
           echo "Downloading FMOD iOS libraries..."
-          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/fmod_dl/fmod.zip" "$DOWNLOAD_URL"
+          curl -fL --retry 3 --retry-delay 5 -o .cache/fmod-libs/fmod.zip "$DOWNLOAD_URL"
 
-          mkdir -p "$RUNNER_TEMP/fmod_libs/extracted"
-          ditto -x -k "$RUNNER_TEMP/fmod_dl/fmod.zip" "$RUNNER_TEMP/fmod_libs/extracted"
+          rm -rf .cache/fmod-libs/extracted .cache/fmod-libs/flat
+          mkdir -p .cache/fmod-libs/extracted
+          ditto -x -k .cache/fmod-libs/fmod.zip .cache/fmod-libs/extracted
+          rm -f .cache/fmod-libs/fmod.zip
 
-          FMOD_DIR="$RUNNER_TEMP/fmod_libs/extracted"
+      - name: Locate FMOD libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          FMOD_DIR="$(cd .cache/fmod-libs/extracted && pwd)"
           FMOD_SRC=""
 
           # Accept either the raw FMOD SDK layout or a zip containing just the .a files.
@@ -383,26 +414,26 @@ jobs:
             CANDIDATE_FMOD="$(find "$FMOD_DIR" -type f -name 'libfmod_iphoneos.a' -print -quit)"
             CANDIDATE_FMODSTUDIO="$(find "$FMOD_DIR" -type f -name 'libfmodstudio_iphoneos.a' -print -quit)"
             if [ -n "$CANDIDATE_FMOD" ] && [ -n "$CANDIDATE_FMODSTUDIO" ]; then
-              mkdir -p "$RUNNER_TEMP/fmod_libs/flat"
-              cp "$CANDIDATE_FMOD" "$RUNNER_TEMP/fmod_libs/flat/libfmod_iphoneos.a"
-              cp "$CANDIDATE_FMODSTUDIO" "$RUNNER_TEMP/fmod_libs/flat/libfmodstudio_iphoneos.a"
-              FMOD_SRC="$RUNNER_TEMP/fmod_libs/flat"
+              mkdir -p .cache/fmod-libs/flat
+              cp "$CANDIDATE_FMOD" .cache/fmod-libs/flat/libfmod_iphoneos.a
+              cp "$CANDIDATE_FMODSTUDIO" .cache/fmod-libs/flat/libfmodstudio_iphoneos.a
+              FMOD_SRC="$(cd .cache/fmod-libs/flat && pwd)"
             else
               # Try the alternate naming.
               CANDIDATE_FMOD="$(find "$FMOD_DIR" -type f -name 'libfmod.a' -print -quit)"
               CANDIDATE_FMODSTUDIO="$(find "$FMOD_DIR" -type f -name 'libfmodstudio.a' -print -quit)"
               if [ -n "$CANDIDATE_FMOD" ] && [ -n "$CANDIDATE_FMODSTUDIO" ]; then
-                mkdir -p "$RUNNER_TEMP/fmod_libs/flat"
-                cp "$CANDIDATE_FMOD" "$RUNNER_TEMP/fmod_libs/flat/libfmod.a"
-                cp "$CANDIDATE_FMODSTUDIO" "$RUNNER_TEMP/fmod_libs/flat/libfmodstudio.a"
-                FMOD_SRC="$RUNNER_TEMP/fmod_libs/flat"
+                mkdir -p .cache/fmod-libs/flat
+                cp "$CANDIDATE_FMOD" .cache/fmod-libs/flat/libfmod.a
+                cp "$CANDIDATE_FMODSTUDIO" .cache/fmod-libs/flat/libfmodstudio.a
+                FMOD_SRC="$(cd .cache/fmod-libs/flat && pwd)"
               fi
             fi
           fi
 
           if [ -z "$FMOD_SRC" ]; then
-            echo "::error title=Invalid FMOD package::Could not find FMOD iOS libraries in the downloaded zip. Expected libfmod_iphoneos.a and libfmodstudio_iphoneos.a (FMOD Engine 1.10.09)."
-            echo "Zip contents (top levels):"
+            echo "::error title=Invalid FMOD package::Could not find FMOD iOS libraries in the cached/downloaded package. Expected libfmod_iphoneos.a and libfmodstudio_iphoneos.a (FMOD Engine 1.10.09)."
+            echo "Contents (top levels):"
             find "$FMOD_DIR" -maxdepth 4 -print | head -n 200 || true
             exit 1
           fi

@@ -1,3 +1,5 @@
 _celeste_game/
 _celeste_decomp/
 celeste/
+
+.cache/
