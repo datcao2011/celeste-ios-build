@@ -342,7 +342,12 @@ fi
 apply_patch "$script_dir/patches/crash-fixes.patch" 1 # fuck you git, again
 
 info "building the patched game"
-if ! dotnet publish --configuration Release; then error "failed to build the game!"; exit 1; fi
+_publish_args=(--configuration Release)
+if [ -n "${FrameworkPathOverride:-}" ] && [ -d "${FrameworkPathOverride}" ]; then
+	info2 "using FrameworkPathOverride=$FrameworkPathOverride"
+	_publish_args+=("-p:FrameworkPathOverride=${FrameworkPathOverride}")
+fi
+if ! dotnet publish "${_publish_args[@]}"; then error "failed to build the game!"; exit 1; fi
 
 cd "$script_dir" || cd_fail
 

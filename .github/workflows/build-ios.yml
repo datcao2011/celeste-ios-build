@@ -454,7 +454,23 @@ jobs:
           if [ -z "${FrameworkPathOverride}" ]; then
             for candidate in \
               /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/xbuild-frameworks/.NETFramework/v4.5.2 \
-              /Library/Frameworks/Mono.framework/Versions/Current/xbuild-frameworks/.NETFramework/v4.5.2; do
+              /Library/Frameworks/Mono.framework/Versions/Current/xbuild-frameworks/.NETFramework/v4.5.2 \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5.2-api \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5-api; do
+              if [ -d "$candidate" ] && [ -f "$candidate/mscorlib.dll" ]; then
+                export FrameworkPathOverride="$candidate"
+                break
+              fi
+            done
+          fi
+
+          # Fallback: any dir that looks like a net452 reference assembly set.
+          if [ -z "${FrameworkPathOverride}" ]; then
+            for candidate in \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/xbuild-frameworks/.NETFramework/v4.5.2 \
+              /Library/Frameworks/Mono.framework/Versions/Current/xbuild-frameworks/.NETFramework/v4.5.2 \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5.2-api \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5-api; do
               if [ -d "$candidate" ]; then
                 export FrameworkPathOverride="$candidate"
                 break
@@ -467,9 +483,18 @@ jobs:
           echo "USE_PREBUILT_NATIVELIBS=${USE_PREBUILT_NATIVELIBS:-1}"
           echo "ENABLE_VIRTUAL_GAMECONTROLLER=${ENABLE_VIRTUAL_GAMECONTROLLER:-n}"
           echo "FrameworkPathOverride=${FrameworkPathOverride:-<unset>}"
+          if [ -n "${FrameworkPathOverride:-}" ]; then
+            echo "FrameworkPathOverride contents (top):"
+            ls -la "${FrameworkPathOverride}" | head -n 40 || true
+          fi
 
           chmod +x ./build.sh
-          ./build.sh
+          set +e
+          ./build.sh 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "build.sh exit code: $rc"
+          exit "$rc"
 
       - name: Collect build outputs
         id: collect
@@ -518,7 +543,10 @@ jobs:
         with:
           name: celestemeow-build-diagnostics
           path: |
+            build.log
             celestemeow/bin/**
+            _celeste_decomp/*.csproj
+            _celeste_decomp/Properties/AssemblyInfo.cs
             *.log
           if-no-files-found: ignore
           retention-days: 7
