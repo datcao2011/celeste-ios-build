@@ -89,6 +89,13 @@ jobs:
           xcode-select -p
           xcodebuild -version
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+
       - name: Install build dependencies
         shell: bash
         run: |
