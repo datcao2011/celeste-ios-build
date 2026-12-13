@@ -47,6 +47,21 @@ jobs:
           submodules: false
           fetch-depth: 0
 
+      - name: Cache FNA dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            FNA/lib
+          key: fna-deps-${{ runner.os }}-${{ hashFiles('build.sh', 'patches/FNA.patch', 'patches/FNA-FNA3D-renderer.patch', '.gitmodules') }}
+
+      - name: Cache .NET tools and packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.dotnet/tools
+            ~/.nuget/packages
+          key: dotnet-${{ runner.os }}-ilspycmd-8.0.0.7246-preview3-${{ hashFiles('build.sh') }}
+
       - name: Validate required secrets
         shell: bash
         run: |
@@ -90,6 +105,7 @@ jobs:
               fi
             done
           fi
+          # Prefer the default Xcode on the runner. Override XCODE_PATH if needed.
           if [ -n "${XCODE_PATH:-}" ] && [ -d "${XCODE_PATH}" ]; then
             sudo xcode-select -s "${XCODE_PATH}"
           fi
@@ -97,29 +113,32 @@ jobs:
           xcode-select -p
           xcodebuild -version
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+
       - name: Install build dependencies
         shell: bash
         run: |
           set -euo pipefail
+
           # Mono provides msbuild and .NET Framework reference assemblies needed by the legacy Xamarin.iOS project
           # and by the decompiled net452 Celeste build.
           if ! command -v mono >/dev/null 2>&1; then
             brew install mono
           fi
-          if ! command -v msbuild >/dev/null 2>&1; then
-            echo "msbuild not found on PATH; checking Mono install..."
-            if [ -x /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild ]; then
-              echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
-            fi
-          fi
+
           # Ensure dotnet is available for ilspycmd / dotnet publish.
           if ! command -v dotnet >/dev/null 2>&1; then
-            brew install dotnet
+            brew install dotnet-sdk || brew install dotnet
           fi
 
           # Xamarin.iOS is not pre-installed on modern macOS runners, but celestemeow.csproj
           # imports $(MSBuildExtensionsPath)\Xamarin\iOS\Xamarin.iOS.CSharp.targets.
-          # Install it from Microsoft's archived package (Homebrew cask was removed in 2026).
+          # Install it from Microsoft's archived package.
           if [ ! -f /Library/Frameworks/Xamarin.iOS.framework/Versions/Current/lib/mono/Xamarin.iOS/Xamarin.iOS.dll ] && \
              [ ! -f /Library/Frameworks/Mono.framework/External/xbuild/Xamarin/iOS/Xamarin.iOS.CSharp.targets ]; then
             echo "Installing Xamarin.iOS 16.4.0.23..."
@@ -128,11 +147,89 @@ jobs:
             sudo installer -pkg /tmp/xamarin.ios-16.4.0.23.pkg -target /
           fi
 
-          # Make sure Mono/Xamarin targets are on MSBuild's search path.
-          if [ -d /Library/Frameworks/Mono.framework/Versions/Current/bin ]; then
-            echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+          locate_msbuild() {
+            local MONO_PREFIX=""
+            if command -v brew >/dev/null 2>&1; then
+              MONO_PREFIX="$(brew --prefix mono 2>/dev/null || true)"
+            fi
+            local MONO_BIN_DIR
+            MONO_BIN_DIR="$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")"
+
+            local candidate
+            for candidate in \
+              /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild \
+              "${MONO_PREFIX}/bin/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/Current/bin/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/15.0/bin/msbuild" \
+              "${MONO_BIN_DIR}/msbuild" \
+              /opt/homebrew/bin/msbuild \
+              /usr/local/bin/msbuild; do
+              if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+                echo "Found msbuild at: $candidate"
+                dirname "$candidate" >> "$GITHUB_PATH"
+                export PATH="$(dirname "$candidate"):$PATH"
+                return 0
+              fi
+            done
+
+            local SEARCH_ROOTS=()
+            [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
+            [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
+            [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+
+            local root
+            for root in "${SEARCH_ROOTS[@]}"; do
+              [ -d "$root" ] || continue
+              candidate="$(find "$root" -type f \( -iname 'msbuild' -o -iname 'msbuild.sh' -o -iname 'msbuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+              if [ -n "$candidate" ]; then
+                if [ ! -x "$candidate" ]; then
+                  chmod +x "$candidate" || true
+                fi
+                echo "Found msbuild at: $candidate"
+                dirname "$candidate" >> "$GITHUB_PATH"
+                export PATH="$(dirname "$candidate"):$PATH"
+                return 0
+              fi
+            done
+
+            for root in "${SEARCH_ROOTS[@]}"; do
+              [ -d "$root" ] || continue
+              local msbuild_dll
+              msbuild_dll="$(find "$root" -type f \( -iname 'MSBuild.dll' -o -iname 'MSBuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+              if [ -n "$msbuild_dll" ]; then
+                echo "Found MSBuild.dll at: $msbuild_dll"
+                mkdir -p "${RUNNER_TEMP:-/tmp}/msbuild-bin"
+                printf '%s\n' '#!/bin/bash' "exec mono \"$msbuild_dll\" \"\$@\"" > "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                chmod +x "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                export PATH="${RUNNER_TEMP:-/tmp}/msbuild-bin:$PATH"
+                echo "${RUNNER_TEMP:-/tmp}/msbuild-bin" >> "$GITHUB_PATH"
+                return 0
+              fi
+            done
+
+            return 1
+          }
+
+          # Locate msbuild (may be installed but not on PATH).
+          if ! command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild not found on PATH; searching common locations..."
+            locate_msbuild || true
           fi
-          echo "PATH=$PATH"
+
+          # If Homebrew mono is missing msbuild, install the official Mono MDK which includes it.
+          if ! command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild still not found; installing official Mono MDK..."
+            MONO_MDK_PKG="${MONO_MDK_PKG:-https://download.mono-project.com/archive/6.12.0/macos-10-universal/MonoFramework-MDK-6.12.0.206.macos10.xamarin.universal.pkg}"
+            curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/mono-mdk.pkg" "$MONO_MDK_PKG"
+            sudo installer -pkg "$RUNNER_TEMP/mono-mdk.pkg" -target /
+            export PATH="/Library/Frameworks/Mono.framework/Versions/Current/bin:$PATH"
+            echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+            locate_msbuild || true
+          fi
+
+          echo "mono=$(command -v mono || true)"
+          echo "msbuild=$(command -v msbuild || true)"
+          echo "dotnet=$(command -v dotnet || true)"
 
       - name: Verify toolchain
         shell: bash
@@ -141,42 +238,147 @@ jobs:
           command -v git
           command -v dotnet
           command -v mono
+
           # msbuild may have been added to PATH in the previous step; resolve it.
           if ! command -v msbuild >/dev/null 2>&1; then
-            if [ -x /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild ]; then
-              export PATH="/Library/Frameworks/Mono.framework/Versions/Current/bin:$PATH"
-              echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+            echo "msbuild not on PATH; searching..."
+            MONO_PREFIX=""
+            if command -v brew >/dev/null 2>&1; then
+              MONO_PREFIX="$(brew --prefix mono 2>/dev/null || true)"
+            fi
+            MONO_BIN_DIR="$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")"
+            for candidate in \
+              /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild \
+              "${MONO_PREFIX}/bin/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/Current/bin/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/15.0/bin/msbuild" \
+              "${MONO_BIN_DIR}/msbuild" \
+              /opt/homebrew/bin/msbuild \
+              /usr/local/bin/msbuild; do
+              if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+                echo "Found msbuild at: $candidate"
+                export PATH="$(dirname "$candidate"):$PATH"
+                echo "$(dirname "$candidate")" >> "$GITHUB_PATH"
+                break
+              fi
+            done
+
+            # Last resort: search under the mono installation for an msbuild executable/script.
+            if ! command -v msbuild >/dev/null 2>&1; then
+              echo "Still not found; searching under mono installation..."
+              SEARCH_ROOTS=()
+              [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
+              [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
+              [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+              for root in "${SEARCH_ROOTS[@]}"; do
+                [ -d "$root" ] || continue
+                candidate="$(find "$root" -type f \( -iname 'msbuild' -o -iname 'msbuild.sh' -o -iname 'msbuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+                if [ -n "$candidate" ]; then
+                  if [ ! -x "$candidate" ]; then
+                    chmod +x "$candidate" || true
+                  fi
+                  echo "Found msbuild at: $candidate"
+                  export PATH="$(dirname "$candidate"):$PATH"
+                  echo "$(dirname "$candidate")" >> "$GITHUB_PATH"
+                  break
+                fi
+              done
+            fi
+
+            # If only MSBuild.dll exists, create a wrapper script.
+            if ! command -v msbuild >/dev/null 2>&1; then
+              echo "No msbuild script found; looking for MSBuild.dll..."
+              SEARCH_ROOTS=()
+              [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
+              [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
+              [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+              for root in "${SEARCH_ROOTS[@]}"; do
+                [ -d "$root" ] || continue
+                msbuild_dll="$(find "$root" -type f \( -iname 'MSBuild.dll' -o -iname 'MSBuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+                if [ -n "$msbuild_dll" ]; then
+                  echo "Found MSBuild.dll at: $msbuild_dll"
+                  mkdir -p "${RUNNER_TEMP:-/tmp}/msbuild-bin"
+                  printf '%s\n' '#!/bin/bash' "exec mono \"$msbuild_dll\" \"\$@\"" > "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                  chmod +x "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                  export PATH="${RUNNER_TEMP:-/tmp}/msbuild-bin:$PATH"
+                  echo "${RUNNER_TEMP:-/tmp}/msbuild-bin" >> "$GITHUB_PATH"
+                  break
+                fi
+              done
             fi
           fi
-          command -v msbuild
-          msbuild --version || true
+
+          echo "=== tool versions ==="
+          git --version
+          mono --version | head -n 2 || true
           dotnet --version
 
+          if command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild=$(command -v msbuild)"
+            msbuild --version || true
+          else
+            echo "::error title=msbuild not found::msbuild was not found on PATH after searching common locations."
+            echo "mono is at: $(command -v mono)"
+            echo "Mono prefix: ${MONO_PREFIX:-n/a}"
+            echo "Search results:"
+            find /Library/Frameworks/Mono.framework -name 'msbuild*' 2>/dev/null | head -n 30 || true
+            find /opt/homebrew -name 'msbuild' 2>/dev/null | head -n 30 || true
+            find /usr/local -name 'msbuild' 2>/dev/null | head -n 30 || true
+            exit 1
+          fi
+
+          # Check for Xamarin.iOS targets (informational; may not be present on macos-26).
+          XAM_TARGETS="/Library/Frameworks/Mono.framework/External/xbuild/Xamarin/iOS/Xamarin.iOS.CSharp.targets"
+          if [ -f "$XAM_TARGETS" ]; then
+            echo "Xamarin.iOS targets found: $XAM_TARGETS"
+          else
+            echo "::warning title=Xamarin.iOS targets not found::Legacy Xamarin.iOS targets not found at $XAM_TARGETS. The msbuild step may fail on this runner image if Xamarin.iOS is unavailable."
+            find /Library/Frameworks -name 'Xamarin.iOS.CSharp.targets' 2>/dev/null | head -n 20 || true
+            find /opt/homebrew -name 'Xamarin.iOS.CSharp.targets' 2>/dev/null | head -n 20 || true
+            ls -la /Library/Frameworks/Mono.framework/External/xbuild/Xamarin/ 2>/dev/null || true
+          fi
+
+      - name: Cache Celeste game input
+        id: cache-celeste
+        uses: actions/cache@v4
+        with:
+          path: .cache/celeste-game
+          # Bump v1 -> v2 if you need to replace the Celeste zip contents.
+          key: celeste-game-input-v1
+
       - name: Download Celeste game package
+        if: steps.cache-celeste.outputs.cache-hit != 'true'
         shell: bash
         env:
           DOWNLOAD_URL: ${{ secrets.CELESTE_GAME_ZIP_URL }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/celeste_dl"
+          mkdir -p .cache/celeste-game
           echo "Downloading Celeste game package..."
-          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/celeste_dl/celeste.zip" "$DOWNLOAD_URL"
+          curl -fL --retry 3 --retry-delay 5 -o .cache/celeste-game/celeste.zip "$DOWNLOAD_URL"
 
-          mkdir -p "$RUNNER_TEMP/celeste_game"
-          ditto -x -k "$RUNNER_TEMP/celeste_dl/celeste.zip" "$RUNNER_TEMP/celeste_game/extracted"
+          rm -rf .cache/celeste-game/extracted
+          mkdir -p .cache/celeste-game/extracted
+          ditto -x -k .cache/celeste-game/celeste.zip .cache/celeste-game/extracted
+          rm -f .cache/celeste-game/celeste.zip
 
+      - name: Locate Celeste game
+        shell: bash
+        run: |
+          set -euo pipefail
           # Locate the directory containing Celeste.exe (zip may have a single top-level folder).
           CELESTE_DIR=""
-          if [ -f "$RUNNER_TEMP/celeste_game/extracted/Celeste.exe" ]; then
-            CELESTE_DIR="$RUNNER_TEMP/celeste_game/extracted"
+          if [ -f ".cache/celeste-game/extracted/Celeste.exe" ]; then
+            CELESTE_DIR="$(cd .cache/celeste-game/extracted && pwd)"
           else
-            CELESTE_DIR="$(find "$RUNNER_TEMP/celeste_game/extracted" -maxdepth 4 -type f -name 'Celeste.exe' -print -quit | xargs -I{} dirname "{}")"
+            CELESTE_DIR="$(find .cache/celeste-game/extracted -maxdepth 4 -type f -name 'Celeste.exe' -print -quit | xargs -I{} dirname "{}")"
+            [ -n "$CELESTE_DIR" ] && CELESTE_DIR="$(cd "$CELESTE_DIR" && pwd)"
           fi
 
           if [ -z "$CELESTE_DIR" ] || [ ! -f "$CELESTE_DIR/Celeste.exe" ]; then
-            echo "::error title=Invalid Celeste package::Could not find Celeste.exe in the downloaded zip. Make sure the zip contains an unmodified FNA-based Celeste install."
-            echo "Zip contents (top levels):"
-            find "$RUNNER_TEMP/celeste_game/extracted" -maxdepth 3 -print | head -n 200 || true
+            echo "::error title=Invalid Celeste package::Could not find Celeste.exe in the cached/downloaded Celeste package. Make sure the zip contains an unmodified FNA-based Celeste install."
+            echo "Contents (top levels):"
+            find .cache/celeste-game/extracted -maxdepth 3 -print | head -n 200 || true
             exit 1
           fi
 
@@ -191,20 +393,35 @@ jobs:
             fi
           done
 
+      - name: Cache FMOD libraries
+        id: cache-fmod
+        uses: actions/cache@v4
+        with:
+          path: .cache/fmod-libs
+          # Bump v1 -> v2 if you need to replace the FMOD zip contents.
+          key: fmod-ios-libs-1.10.09-v1
+
       - name: Download FMOD iOS libraries
+        if: steps.cache-fmod.outputs.cache-hit != 'true'
         shell: bash
         env:
           DOWNLOAD_URL: ${{ secrets.FMOD_LIBS_ZIP_URL }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/fmod_dl"
+          mkdir -p .cache/fmod-libs
           echo "Downloading FMOD iOS libraries..."
-          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/fmod_dl/fmod.zip" "$DOWNLOAD_URL"
+          curl -fL --retry 3 --retry-delay 5 -o .cache/fmod-libs/fmod.zip "$DOWNLOAD_URL"
 
-          mkdir -p "$RUNNER_TEMP/fmod_libs/extracted"
-          ditto -x -k "$RUNNER_TEMP/fmod_dl/fmod.zip" "$RUNNER_TEMP/fmod_libs/extracted"
+          rm -rf .cache/fmod-libs/extracted .cache/fmod-libs/flat
+          mkdir -p .cache/fmod-libs/extracted
+          ditto -x -k .cache/fmod-libs/fmod.zip .cache/fmod-libs/extracted
+          rm -f .cache/fmod-libs/fmod.zip
 
-          FMOD_DIR="$RUNNER_TEMP/fmod_libs/extracted"
+      - name: Locate FMOD libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          FMOD_DIR="$(cd .cache/fmod-libs/extracted && pwd)"
           FMOD_SRC=""
 
           # Accept either the raw FMOD SDK layout or a zip containing just the .a files.
@@ -217,26 +434,26 @@ jobs:
             CANDIDATE_FMOD="$(find "$FMOD_DIR" -type f -name 'libfmod_iphoneos.a' -print -quit)"
             CANDIDATE_FMODSTUDIO="$(find "$FMOD_DIR" -type f -name 'libfmodstudio_iphoneos.a' -print -quit)"
             if [ -n "$CANDIDATE_FMOD" ] && [ -n "$CANDIDATE_FMODSTUDIO" ]; then
-              mkdir -p "$RUNNER_TEMP/fmod_libs/flat"
-              cp "$CANDIDATE_FMOD" "$RUNNER_TEMP/fmod_libs/flat/libfmod_iphoneos.a"
-              cp "$CANDIDATE_FMODSTUDIO" "$RUNNER_TEMP/fmod_libs/flat/libfmodstudio_iphoneos.a"
-              FMOD_SRC="$RUNNER_TEMP/fmod_libs/flat"
+              mkdir -p .cache/fmod-libs/flat
+              cp "$CANDIDATE_FMOD" .cache/fmod-libs/flat/libfmod_iphoneos.a
+              cp "$CANDIDATE_FMODSTUDIO" .cache/fmod-libs/flat/libfmodstudio_iphoneos.a
+              FMOD_SRC="$(cd .cache/fmod-libs/flat && pwd)"
             else
               # Try the alternate naming.
               CANDIDATE_FMOD="$(find "$FMOD_DIR" -type f -name 'libfmod.a' -print -quit)"
               CANDIDATE_FMODSTUDIO="$(find "$FMOD_DIR" -type f -name 'libfmodstudio.a' -print -quit)"
               if [ -n "$CANDIDATE_FMOD" ] && [ -n "$CANDIDATE_FMODSTUDIO" ]; then
-                mkdir -p "$RUNNER_TEMP/fmod_libs/flat"
-                cp "$CANDIDATE_FMOD" "$RUNNER_TEMP/fmod_libs/flat/libfmod.a"
-                cp "$CANDIDATE_FMODSTUDIO" "$RUNNER_TEMP/fmod_libs/flat/libfmodstudio.a"
-                FMOD_SRC="$RUNNER_TEMP/fmod_libs/flat"
+                mkdir -p .cache/fmod-libs/flat
+                cp "$CANDIDATE_FMOD" .cache/fmod-libs/flat/libfmod.a
+                cp "$CANDIDATE_FMODSTUDIO" .cache/fmod-libs/flat/libfmodstudio.a
+                FMOD_SRC="$(cd .cache/fmod-libs/flat && pwd)"
               fi
             fi
           fi
 
           if [ -z "$FMOD_SRC" ]; then
-            echo "::error title=Invalid FMOD package::Could not find FMOD iOS libraries in the downloaded zip. Expected libfmod_iphoneos.a and libfmodstudio_iphoneos.a (FMOD Engine 1.10.09)."
-            echo "Zip contents (top levels):"
+            echo "::error title=Invalid FMOD package::Could not find FMOD iOS libraries in the cached/downloaded package. Expected libfmod_iphoneos.a and libfmodstudio_iphoneos.a (FMOD Engine 1.10.09)."
+            echo "Contents (top levels):"
             find "$FMOD_DIR" -maxdepth 4 -print | head -n 200 || true
             exit 1
           fi
@@ -257,7 +474,23 @@ jobs:
           if [ -z "${FrameworkPathOverride}" ]; then
             for candidate in \
               /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/xbuild-frameworks/.NETFramework/v4.5.2 \
-              /Library/Frameworks/Mono.framework/Versions/Current/xbuild-frameworks/.NETFramework/v4.5.2; do
+              /Library/Frameworks/Mono.framework/Versions/Current/xbuild-frameworks/.NETFramework/v4.5.2 \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5.2-api \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5-api; do
+              if [ -d "$candidate" ] && [ -f "$candidate/mscorlib.dll" ]; then
+                export FrameworkPathOverride="$candidate"
+                break
+              fi
+            done
+          fi
+
+          # Fallback: any dir that looks like a net452 reference assembly set.
+          if [ -z "${FrameworkPathOverride}" ]; then
+            for candidate in \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/xbuild-frameworks/.NETFramework/v4.5.2 \
+              /Library/Frameworks/Mono.framework/Versions/Current/xbuild-frameworks/.NETFramework/v4.5.2 \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5.2-api \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/4.5-api; do
               if [ -d "$candidate" ]; then
                 export FrameworkPathOverride="$candidate"
                 break
@@ -270,9 +503,18 @@ jobs:
           echo "USE_PREBUILT_NATIVELIBS=${USE_PREBUILT_NATIVELIBS:-1}"
           echo "ENABLE_VIRTUAL_GAMECONTROLLER=${ENABLE_VIRTUAL_GAMECONTROLLER:-n}"
           echo "FrameworkPathOverride=${FrameworkPathOverride:-<unset>}"
+          if [ -n "${FrameworkPathOverride:-}" ]; then
+            echo "FrameworkPathOverride contents (top):"
+            ls -la "${FrameworkPathOverride}" | head -n 40 || true
+          fi
 
           chmod +x ./build.sh
-          ./build.sh
+          set +e
+          ./build.sh 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "build.sh exit code: $rc"
+          exit "$rc"
 
       - name: Collect build outputs
         id: collect
@@ -321,7 +563,10 @@ jobs:
         with:
           name: celestemeow-build-diagnostics
           path: |
+            build.log
             celestemeow/bin/**
+            _celeste_decomp/*.csproj
+            _celeste_decomp/Properties/AssemblyInfo.cs
             *.log
           if-no-files-found: ignore
           retention-days: 7
