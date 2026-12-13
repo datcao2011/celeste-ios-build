@@ -81,7 +81,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Prefer the default Xcode on the runner. Override XCODE_PATH if needed.
+          # Xamarin.iOS 16.4 targets Xcode 15; prefer it when available on the runner.
+          if [ -z "${XCODE_PATH:-}" ]; then
+            for candidate in /Applications/Xcode_15.4.app /Applications/Xcode_15.2.app /Applications/Xcode_15.1.app /Applications/Xcode_15.0.app; do
+              if [ -d "$candidate" ]; then
+                XCODE_PATH="$candidate"
+                break
+              fi
+            done
+          fi
           if [ -n "${XCODE_PATH:-}" ] && [ -d "${XCODE_PATH}" ]; then
             sudo xcode-select -s "${XCODE_PATH}"
           fi
@@ -107,6 +115,22 @@ jobs:
           # Ensure dotnet is available for ilspycmd / dotnet publish.
           if ! command -v dotnet >/dev/null 2>&1; then
             brew install dotnet
+          fi
+
+          # Xamarin.iOS is not pre-installed on modern macOS runners, but celestemeow.csproj
+          # imports $(MSBuildExtensionsPath)\Xamarin\iOS\Xamarin.iOS.CSharp.targets.
+          # Install it from Microsoft's archived package (Homebrew cask was removed in 2026).
+          if [ ! -f /Library/Frameworks/Xamarin.iOS.framework/Versions/Current/lib/mono/Xamarin.iOS/Xamarin.iOS.dll ] && \
+             [ ! -f /Library/Frameworks/Mono.framework/External/xbuild/Xamarin/iOS/Xamarin.iOS.CSharp.targets ]; then
+            echo "Installing Xamarin.iOS 16.4.0.23..."
+            curl -fL --retry 3 --retry-delay 5 -o /tmp/xamarin.ios-16.4.0.23.pkg \
+              https://download.visualstudio.microsoft.com/download/pr/ceb0ea3f-4db8-46b4-8dc3-8049d27c0107/3960868aa9b1946a6c77668c3f3334ee/xamarin.ios-16.4.0.23.pkg
+            sudo installer -pkg /tmp/xamarin.ios-16.4.0.23.pkg -target /
+          fi
+
+          # Make sure Mono/Xamarin targets are on MSBuild's search path.
+          if [ -d /Library/Frameworks/Mono.framework/Versions/Current/bin ]; then
+            echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
           fi
           echo "PATH=$PATH"
 
