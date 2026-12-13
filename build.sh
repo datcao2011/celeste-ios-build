@@ -84,9 +84,14 @@ echo -e "  written by ${BOLD_PINK}rooot${RESET}"
 echo -e "  https://github.com/RoootTheFox/celeste-ios"
 echo -e "\n"
 
-echo -e "This project has been tested on the ${BOLD_CYAN}Linux Steam build of Celeste 1.4.0.0${RESET} but SHOULD work on any other FNA-based Celeste build"
-echo -e "Enter the full path to an ${BOLD_RED}UNMODIFIED${RESET}, ${BOLD_RED}FNA-based (!)${RESET} Celeste install: \c"
-read -r celeste_path
+if [ -n "$CELESTE_INSTALL_PATH" ]; then
+	celeste_path="$CELESTE_INSTALL_PATH"
+	info "using Celeste install from CELESTE_INSTALL_PATH: $celeste_path"
+else
+	echo -e "This project has been tested on the ${BOLD_CYAN}Linux Steam build of Celeste 1.4.0.0${RESET} but SHOULD work on any other FNA-based Celeste build"
+	echo -e "Enter the full path to an ${BOLD_RED}UNMODIFIED${RESET}, ${BOLD_RED}FNA-based (!)${RESET} Celeste install: \c"
+	read -r celeste_path
+fi
 
 # for some reason bash fails to check for relative paths, that's why we need to do this
 #if ! [ -d "$celeste_path" ]; then
@@ -187,6 +192,30 @@ case $celeste_install_status in
 esac
 
 function get_fmod() {
+	# CI / non-interactive: allow providing pre-extracted FMOD iOS libs.
+	if [ -n "${FMOD_LIBS_DIR:-}" ]; then
+		info "copying FMOD libraries from FMOD_LIBS_DIR=$FMOD_LIBS_DIR"
+		if [ -f "$FMOD_LIBS_DIR/libfmod_iphoneos.a" ] && [ -f "$FMOD_LIBS_DIR/libfmodstudio_iphoneos.a" ]; then
+			cp "$FMOD_LIBS_DIR/libfmod_iphoneos.a" "$script_dir/celestemeow/libfmod.a" || { error "failed to copy libfmod_iphoneos.a from $FMOD_LIBS_DIR"; exit 1; }
+			cp "$FMOD_LIBS_DIR/libfmodstudio_iphoneos.a" "$script_dir/celestemeow/libfmodstudio.a" || { error "failed to copy libfmodstudio_iphoneos.a from $FMOD_LIBS_DIR"; exit 1; }
+		elif [ -f "$FMOD_LIBS_DIR/libfmod.a" ] && [ -f "$FMOD_LIBS_DIR/libfmodstudio.a" ]; then
+			cp "$FMOD_LIBS_DIR/libfmod.a" "$script_dir/celestemeow/libfmod.a" || { error "failed to copy libfmod.a from $FMOD_LIBS_DIR"; exit 1; }
+			cp "$FMOD_LIBS_DIR/libfmodstudio.a" "$script_dir/celestemeow/libfmodstudio.a" || { error "failed to copy libfmodstudio.a from $FMOD_LIBS_DIR"; exit 1; }
+		else
+			error "FMOD_LIBS_DIR is set but does not contain the expected FMOD iOS libraries."
+			error "Expected libfmod_iphoneos.a + libfmodstudio_iphoneos.a, or libfmod.a + libfmodstudio.a" 1
+			exit 1
+		fi
+		return
+	fi
+
+	if [ "${CI:-}" = "true" ] || [ ! -t 0 ]; then
+		error "FMOD libraries not found."
+		error "In CI/non-interactive mode, place libfmod.a and libfmodstudio.a in celestemeow/," 1
+		error "or set FMOD_LIBS_DIR to a directory containing libfmod_iphoneos.a and libfmodstudio_iphoneos.a (FMOD Engine 1.10.09 for iOS)." 1
+		exit 1
+	fi
+
 	# ask to download FMOD
 	info "please download the iOS version \"FMOD Engine\" version 1.10.09 (click 'Older') from https://www.fmod.com/download?version=1.10.09#fmodengine and open the .dmg"
 	info "before proceeding! this SPECIFIC version of FMOD is required to build the game! please note that you while you need an account, the download is not paid!"
@@ -332,38 +361,67 @@ copy_game_files "$script_dir/misc/Celeste.dll.config" "$script_dir/celeste/"
 info "building native libraries"
 cd "$script_dir/fnalibs-ios-builder-celeste" || cd_fail
 
+copy_prebuilt_nativelibs() {
+	info "copying prebuilt native libraries"
+	if ! cp -r "$script_dir/fnalibs-ios-builder-celeste/prebuilt/." "$script_dir/celestemeow/"; then
+		error "failed to copy prebuilt native libs!"
+		exit 1
+	fi
+}
+
 nativelib_build_err() {
 	error "failed to build native libraries!"
-	error "do you want to use the prebuilt libraries? [Y/n]\c" 1
-	read -n 1 -r reply
-	if [ "$reply" != "" ]; then echo; fi
+	if [ -n "${USE_PREBUILT_NATIVELIBS:-}" ]; then
+		reply="$USE_PREBUILT_NATIVELIBS"
+		info "native lib fallback: $reply (from USE_PREBUILT_NATIVELIBS)"
+	else
+		error "do you want to use the prebuilt libraries? [Y/n]\c" 1
+		read -n 1 -r reply
+		if [ "$reply" != "" ]; then echo; fi
+	fi
 	if [ "$reply" = "${reply#[Nn]}" ]; then
-		if ! cp -r "$script_dir/fnalibs-ios-builder-celeste/prebuilt/." "$script_dir/celestemeow/"; then
-			error "failed to copy prebuilt native libs!"
-			exit 1
-		fi
+		copy_prebuilt_nativelibs
 	else
 		error "no native libraries, can't continue"
 		exit 1
 	fi
 }
 
-if ! ./updatelibs.sh; then nativelib_build_err; fi
-while true; do
-	read -p "Do you want to enable a virtual game controller if no other input devices are detected? iOS 15+ only! (y/n) " yn
+_use_prebuilt=0
+case "${USE_PREBUILT_NATIVELIBS:-}" in
+	1|[Yy]|[Yy][Ee][Ss]) _use_prebuilt=1 ;;
+esac
+
+if [ "$_use_prebuilt" = "1" ]; then
+	copy_prebuilt_nativelibs
+else
+	if ! ./updatelibs.sh; then nativelib_build_err; fi
+	if [ -n "${ENABLE_VIRTUAL_GAMECONTROLLER:-}" ]; then
+		yn="$ENABLE_VIRTUAL_GAMECONTROLLER"
+		info "virtual game controller patch: $yn (from ENABLE_VIRTUAL_GAMECONTROLLER)"
+	else
+		yn=""
+		while true; do
+			read -p "Do you want to enable a virtual game controller if no other input devices are detected? iOS 15+ only! (y/n) " yn
+			case $yn in
+				[Yy]* ) break;;
+				[Nn]* ) break;;
+				* ) echo "Please answer y/n." ;;
+			esac
+		done
+	fi
 	case $yn in
 		[Yy]* )
 			cd "$script_dir/fnalibs-ios-builder-celeste/SDL2" || cd_fail
 			apply_patch "$script_dir/patches/SDL-gamecontroller.patch"
 			cd "$script_dir/fnalibs-ios-builder-celeste" || cd_fail
-			break;;
+			;;
 		[Nn]* )
-			break;;
-		* ) echo "Please answer y/n." ;;
+			;;
 	esac
-done
-if ! ./buildlibs.sh ios; then nativelib_build_err; fi
-if ! cp -r "$script_dir/fnalibs-ios-builder-celeste/release/ios/device/." "$script_dir/celestemeow/"; then nativelib_build_err; fi
+	if ! ./buildlibs.sh ios; then nativelib_build_err; fi
+	if ! cp -r "$script_dir/fnalibs-ios-builder-celeste/release/ios/device/." "$script_dir/celestemeow/"; then nativelib_build_err; fi
+fi
 
 cd "$script_dir" || cd_fail
 if ! msbuild /restore /p:Configuration="AppStore" /p:"Configuration=Release;Platform=iPhone" /target:celestemeow /p:EnableCodeSigning=false; then

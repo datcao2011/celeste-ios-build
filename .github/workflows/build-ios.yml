@@ -1,0 +1,303 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_prebuilt_nativelibs:
+        description: "Use prebuilt native libraries (recommended). If false, builds native libs from source."
+        required: false
+        default: true
+        type: boolean
+      enable_virtual_gamecontroller:
+        description: "Enable virtual on-screen game controller patch (only used when building native libs from source)."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build Celeste iOS IPA
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    env:
+      # Required secrets:
+      #   CELESTE_GAME_ZIP_URL - private URL to a .zip containing an UNMODIFIED, FNA-based Celeste game install.
+      #                          The zip must include Celeste.exe and the Content/ directory (e.g. the Linux/Windows FNA build).
+      #   FMOD_LIBS_ZIP_URL    - private URL to a .zip containing FMOD Engine iOS 1.10.09 libraries:
+      #                          libfmod_iphoneos.a and libfmodstudio_iphoneos.a (or libfmod.a / libfmodstudio.a).
+      #
+      # These are proprietary files and must NOT be committed to the repository.
+      CELESTE_GAME_ZIP_URL: ${{ secrets.CELESTE_GAME_ZIP_URL }}
+      FMOD_LIBS_ZIP_URL: ${{ secrets.FMOD_LIBS_ZIP_URL }}
+      USE_PREBUILT_NATIVELIBS: ${{ inputs.use_prebuilt_nativelibs && '1' || '0' }}
+      ENABLE_VIRTUAL_GAMECONTROLLER: ${{ inputs.enable_virtual_gamecontroller && 'y' || 'n' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          if [ -z "${CELESTE_GAME_ZIP_URL:-}" ]; then
+            echo "::error title=Missing secret::CELESTE_GAME_ZIP_URL is not set. Add it as a repository/org secret pointing to a private zip of an unmodified FNA-based Celeste install."
+            missing=1
+          fi
+          if [ -z "${FMOD_LIBS_ZIP_URL:-}" ]; then
+            echo "::error title=Missing secret::FMOD_LIBS_ZIP_URL is not set. Add it as a repository/org secret pointing to a private zip containing FMOD iOS 1.10.09 libraries (libfmod_iphoneos.a and libfmodstudio_iphoneos.a)."
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Show build environment
+        shell: bash
+        run: |
+          set -x
+          sw_vers || true
+          uname -a || true
+          xcodebuild -version || true
+          xcode-select -p || true
+          which msbuild || true
+          which mono || true
+          which dotnet || true
+          dotnet --info || true
+
+      - name: Select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Prefer the default Xcode on the runner. Override XCODE_PATH if needed.
+          if [ -n "${XCODE_PATH:-}" ] && [ -d "${XCODE_PATH}" ]; then
+            sudo xcode-select -s "${XCODE_PATH}"
+          fi
+          echo "Using Xcode:"
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Mono provides msbuild and .NET Framework reference assemblies needed by the legacy Xamarin.iOS project
+          # and by the decompiled net452 Celeste build.
+          if ! command -v mono >/dev/null 2>&1; then
+            brew install mono
+          fi
+          if ! command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild not found on PATH; checking Mono install..."
+            if [ -x /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild ]; then
+              echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+            fi
+          fi
+          # Ensure dotnet is available for ilspycmd / dotnet publish.
+          if ! command -v dotnet >/dev/null 2>&1; then
+            brew install dotnet
+          fi
+          echo "PATH=$PATH"
+
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v git
+          command -v dotnet
+          command -v mono
+          # msbuild may have been added to PATH in the previous step; resolve it.
+          if ! command -v msbuild >/dev/null 2>&1; then
+            if [ -x /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild ]; then
+              export PATH="/Library/Frameworks/Mono.framework/Versions/Current/bin:$PATH"
+              echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+            fi
+          fi
+          command -v msbuild
+          msbuild --version || true
+          dotnet --version
+
+      - name: Download Celeste game package
+        shell: bash
+        env:
+          DOWNLOAD_URL: ${{ secrets.CELESTE_GAME_ZIP_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/celeste_dl"
+          echo "Downloading Celeste game package..."
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/celeste_dl/celeste.zip" "$DOWNLOAD_URL"
+
+          mkdir -p "$RUNNER_TEMP/celeste_game"
+          ditto -x -k "$RUNNER_TEMP/celeste_dl/celeste.zip" "$RUNNER_TEMP/celeste_game/extracted"
+
+          # Locate the directory containing Celeste.exe (zip may have a single top-level folder).
+          CELESTE_DIR=""
+          if [ -f "$RUNNER_TEMP/celeste_game/extracted/Celeste.exe" ]; then
+            CELESTE_DIR="$RUNNER_TEMP/celeste_game/extracted"
+          else
+            CELESTE_DIR="$(find "$RUNNER_TEMP/celeste_game/extracted" -maxdepth 4 -type f -name 'Celeste.exe' -print -quit | xargs -I{} dirname "{}")"
+          fi
+
+          if [ -z "$CELESTE_DIR" ] || [ ! -f "$CELESTE_DIR/Celeste.exe" ]; then
+            echo "::error title=Invalid Celeste package::Could not find Celeste.exe in the downloaded zip. Make sure the zip contains an unmodified FNA-based Celeste install."
+            echo "Zip contents (top levels):"
+            find "$RUNNER_TEMP/celeste_game/extracted" -maxdepth 3 -print | head -n 200 || true
+            exit 1
+          fi
+
+          echo "Found Celeste install at: $CELESTE_DIR"
+          echo "CELESTE_INSTALL_PATH=$CELESTE_DIR" >> "$GITHUB_ENV"
+
+          # Basic sanity checks (same as build.sh expects)
+          for required in FNA.dll Content; do
+            if [ ! -e "$CELESTE_DIR/$required" ]; then
+              echo "::error title=Invalid Celeste install::Missing required file/folder: $required"
+              exit 1
+            fi
+          done
+
+      - name: Download FMOD iOS libraries
+        shell: bash
+        env:
+          DOWNLOAD_URL: ${{ secrets.FMOD_LIBS_ZIP_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fmod_dl"
+          echo "Downloading FMOD iOS libraries..."
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/fmod_dl/fmod.zip" "$DOWNLOAD_URL"
+
+          mkdir -p "$RUNNER_TEMP/fmod_libs/extracted"
+          ditto -x -k "$RUNNER_TEMP/fmod_dl/fmod.zip" "$RUNNER_TEMP/fmod_libs/extracted"
+
+          FMOD_DIR="$RUNNER_TEMP/fmod_libs/extracted"
+          FMOD_SRC=""
+
+          # Accept either the raw FMOD SDK layout or a zip containing just the .a files.
+          if [ -f "$FMOD_DIR/libfmod_iphoneos.a" ] && [ -f "$FMOD_DIR/libfmodstudio_iphoneos.a" ]; then
+            FMOD_SRC="$FMOD_DIR"
+          elif [ -f "$FMOD_DIR/libfmod.a" ] && [ -f "$FMOD_DIR/libfmodstudio.a" ]; then
+            FMOD_SRC="$FMOD_DIR"
+          else
+            # Look for the FMOD SDK layout inside the extracted tree.
+            CANDIDATE_FMOD="$(find "$FMOD_DIR" -type f -name 'libfmod_iphoneos.a' -print -quit)"
+            CANDIDATE_FMODSTUDIO="$(find "$FMOD_DIR" -type f -name 'libfmodstudio_iphoneos.a' -print -quit)"
+            if [ -n "$CANDIDATE_FMOD" ] && [ -n "$CANDIDATE_FMODSTUDIO" ]; then
+              mkdir -p "$RUNNER_TEMP/fmod_libs/flat"
+              cp "$CANDIDATE_FMOD" "$RUNNER_TEMP/fmod_libs/flat/libfmod_iphoneos.a"
+              cp "$CANDIDATE_FMODSTUDIO" "$RUNNER_TEMP/fmod_libs/flat/libfmodstudio_iphoneos.a"
+              FMOD_SRC="$RUNNER_TEMP/fmod_libs/flat"
+            else
+              # Try the alternate naming.
+              CANDIDATE_FMOD="$(find "$FMOD_DIR" -type f -name 'libfmod.a' -print -quit)"
+              CANDIDATE_FMODSTUDIO="$(find "$FMOD_DIR" -type f -name 'libfmodstudio.a' -print -quit)"
+              if [ -n "$CANDIDATE_FMOD" ] && [ -n "$CANDIDATE_FMODSTUDIO" ]; then
+                mkdir -p "$RUNNER_TEMP/fmod_libs/flat"
+                cp "$CANDIDATE_FMOD" "$RUNNER_TEMP/fmod_libs/flat/libfmod.a"
+                cp "$CANDIDATE_FMODSTUDIO" "$RUNNER_TEMP/fmod_libs/flat/libfmodstudio.a"
+                FMOD_SRC="$RUNNER_TEMP/fmod_libs/flat"
+              fi
+            fi
+          fi
+
+          if [ -z "$FMOD_SRC" ]; then
+            echo "::error title=Invalid FMOD package::Could not find FMOD iOS libraries in the downloaded zip. Expected libfmod_iphoneos.a and libfmodstudio_iphoneos.a (FMOD Engine 1.10.09)."
+            echo "Zip contents (top levels):"
+            find "$FMOD_DIR" -maxdepth 4 -print | head -n 200 || true
+            exit 1
+          fi
+
+          echo "Found FMOD libs in: $FMOD_SRC"
+          ls -la "$FMOD_SRC"
+          echo "FMOD_LIBS_DIR=$FMOD_SRC" >> "$GITHUB_ENV"
+
+      - name: Build (build.sh)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # CELESTE_INSTALL_PATH and FMOD_LIBS_DIR were exported via $GITHUB_ENV in earlier steps.
+          # USE_PREBUILT_NATIVELIBS / ENABLE_VIRTUAL_GAMECONTROLLER come from job env.
+          export FrameworkPathOverride="${FrameworkPathOverride:-}"
+
+          # Help dotnet/msbuild locate Mono reference assemblies for the net452 decompiled Celeste project.
+          if [ -z "${FrameworkPathOverride}" ]; then
+            for candidate in \
+              /Library/Frameworks/Mono.framework/Versions/Current/lib/mono/xbuild-frameworks/.NETFramework/v4.5.2 \
+              /Library/Frameworks/Mono.framework/Versions/Current/xbuild-frameworks/.NETFramework/v4.5.2; do
+              if [ -d "$candidate" ]; then
+                export FrameworkPathOverride="$candidate"
+                break
+              fi
+            done
+          fi
+
+          echo "CELESTE_INSTALL_PATH=${CELESTE_INSTALL_PATH:?missing}"
+          echo "FMOD_LIBS_DIR=${FMOD_LIBS_DIR:?missing}"
+          echo "USE_PREBUILT_NATIVELIBS=${USE_PREBUILT_NATIVELIBS:-1}"
+          echo "ENABLE_VIRTUAL_GAMECONTROLLER=${ENABLE_VIRTUAL_GAMECONTROLLER:-n}"
+          echo "FrameworkPathOverride=${FrameworkPathOverride:-<unset>}"
+
+          chmod +x ./build.sh
+          ./build.sh
+
+      - name: Collect build outputs
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          FOUND=0
+
+          if [ -f "./celestemeow.ipa" ]; then
+            cp "./celestemeow.ipa" "$RUNNER_TEMP/artifacts/celestemeow.ipa"
+            FOUND=1
+          fi
+
+          # Also pick up any IPA produced by the iOS project.
+          while IFS= read -r ipa; do
+            base="$(basename "$ipa")"
+            if [ ! -f "$RUNNER_TEMP/artifacts/$base" ]; then
+              cp "$ipa" "$RUNNER_TEMP/artifacts/$base"
+              FOUND=1
+            fi
+          done < <(find ./celestemeow/bin -type f -name '*.ipa' 2>/dev/null || true)
+
+          if [ "$FOUND" -eq 0 ]; then
+            echo "::error title=No IPA produced::Build completed but no .ipa file was found."
+            echo "Looking for build products..."
+            find ./celestemeow/bin -maxdepth 4 -type f 2>/dev/null | head -n 200 || true
+            exit 1
+          fi
+
+          echo "Artifacts:"
+          ls -lh "$RUNNER_TEMP/artifacts"
+          echo "artifact_dir=$RUNNER_TEMP/artifacts" >> "$GITHUB_OUTPUT"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: celestemeow-ios-ipa
+          path: ${{ steps.collect.outputs.artifact_dir }}/*.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: celestemeow-build-diagnostics
+          path: |
+            celestemeow/bin/**
+            *.log
+          if-no-files-found: ignore
+          retention-days: 7
