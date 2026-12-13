@@ -105,14 +105,15 @@ jobs:
             brew install dotnet-sdk || brew install dotnet
           fi
 
-          # Locate msbuild (may be installed but not on PATH).
-          if ! command -v msbuild >/dev/null 2>&1; then
-            echo "msbuild not found on PATH; searching common locations..."
-            MONO_PREFIX=""
+          locate_msbuild() {
+            local MONO_PREFIX=""
             if command -v brew >/dev/null 2>&1; then
               MONO_PREFIX="$(brew --prefix mono 2>/dev/null || true)"
             fi
+            local MONO_BIN_DIR
             MONO_BIN_DIR="$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")"
+
+            local candidate
             for candidate in \
               /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild \
               "${MONO_PREFIX}/bin/msbuild" \
@@ -125,31 +126,63 @@ jobs:
                 echo "Found msbuild at: $candidate"
                 dirname "$candidate" >> "$GITHUB_PATH"
                 export PATH="$(dirname "$candidate"):$PATH"
-                break
+                return 0
               fi
             done
 
-            # Last resort: search under the mono installation for an msbuild executable/script.
-            if ! command -v msbuild >/dev/null 2>&1; then
-              echo "Still not found; searching under mono installation..."
-              SEARCH_ROOTS=()
-              [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
-              [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
-              [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
-              for root in "${SEARCH_ROOTS[@]}"; do
-                [ -d "$root" ] || continue
-                candidate="$(find "$root" -type f \( -name 'msbuild' -o -name 'msbuild.sh' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
-                if [ -n "$candidate" ]; then
-                  if [ ! -x "$candidate" ]; then
-                    chmod +x "$candidate" || true
-                  fi
-                  echo "Found msbuild at: $candidate"
-                  dirname "$candidate" >> "$GITHUB_PATH"
-                  export PATH="$(dirname "$candidate"):$PATH"
-                  break
+            local SEARCH_ROOTS=()
+            [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
+            [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
+            [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+
+            local root
+            for root in "${SEARCH_ROOTS[@]}"; do
+              [ -d "$root" ] || continue
+              candidate="$(find "$root" -type f \( -iname 'msbuild' -o -iname 'msbuild.sh' -o -iname 'msbuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+              if [ -n "$candidate" ]; then
+                if [ ! -x "$candidate" ]; then
+                  chmod +x "$candidate" || true
                 fi
-              done
-            fi
+                echo "Found msbuild at: $candidate"
+                dirname "$candidate" >> "$GITHUB_PATH"
+                export PATH="$(dirname "$candidate"):$PATH"
+                return 0
+              fi
+            done
+
+            for root in "${SEARCH_ROOTS[@]}"; do
+              [ -d "$root" ] || continue
+              local msbuild_dll
+              msbuild_dll="$(find "$root" -type f \( -iname 'MSBuild.dll' -o -iname 'MSBuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+              if [ -n "$msbuild_dll" ]; then
+                echo "Found MSBuild.dll at: $msbuild_dll"
+                mkdir -p "${RUNNER_TEMP:-/tmp}/msbuild-bin"
+                printf '%s\n' '#!/bin/bash' "exec mono \"$msbuild_dll\" \"\$@\"" > "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                chmod +x "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                export PATH="${RUNNER_TEMP:-/tmp}/msbuild-bin:$PATH"
+                echo "${RUNNER_TEMP:-/tmp}/msbuild-bin" >> "$GITHUB_PATH"
+                return 0
+              fi
+            done
+
+            return 1
+          }
+
+          # Locate msbuild (may be installed but not on PATH).
+          if ! command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild not found on PATH; searching common locations..."
+            locate_msbuild || true
+          fi
+
+          # If Homebrew mono is missing msbuild, install the official Mono MDK which includes it.
+          if ! command -v msbuild >/dev/null 2>&1; then
+            echo "msbuild still not found; installing official Mono MDK..."
+            MONO_MDK_PKG="${MONO_MDK_PKG:-https://download.mono-project.com/archive/6.12.0/macos-10-universal/MonoFramework-MDK-6.12.0.206.macos10.xamarin.universal.pkg}"
+            curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/mono-mdk.pkg" "$MONO_MDK_PKG"
+            sudo installer -pkg "$RUNNER_TEMP/mono-mdk.pkg" -target /
+            export PATH="/Library/Frameworks/Mono.framework/Versions/Current/bin:$PATH"
+            echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+            locate_msbuild || true
           fi
 
           echo "mono=$(command -v mono || true)"
@@ -197,7 +230,7 @@ jobs:
               [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
               for root in "${SEARCH_ROOTS[@]}"; do
                 [ -d "$root" ] || continue
-                candidate="$(find "$root" -type f \( -name 'msbuild' -o -name 'msbuild.sh' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+                candidate="$(find "$root" -type f \( -iname 'msbuild' -o -iname 'msbuild.sh' -o -iname 'msbuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
                 if [ -n "$candidate" ]; then
                   if [ ! -x "$candidate" ]; then
                     chmod +x "$candidate" || true
@@ -219,7 +252,7 @@ jobs:
               [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
               for root in "${SEARCH_ROOTS[@]}"; do
                 [ -d "$root" ] || continue
-                msbuild_dll="$(find "$root" -type f -name 'MSBuild.dll' 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+                msbuild_dll="$(find "$root" -type f \( -iname 'MSBuild.dll' -o -iname 'MSBuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
                 if [ -n "$msbuild_dll" ]; then
                   echo "Found MSBuild.dll at: $msbuild_dll"
                   mkdir -p "${RUNNER_TEMP:-/tmp}/msbuild-bin"
