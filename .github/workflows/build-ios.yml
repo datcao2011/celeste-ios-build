@@ -209,6 +209,28 @@ jobs:
                 fi
               done
             fi
+
+            # If only MSBuild.dll exists, create a wrapper script.
+            if ! command -v msbuild >/dev/null 2>&1; then
+              echo "No msbuild script found; looking for MSBuild.dll..."
+              SEARCH_ROOTS=()
+              [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
+              [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
+              [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+              for root in "${SEARCH_ROOTS[@]}"; do
+                [ -d "$root" ] || continue
+                msbuild_dll="$(find "$root" -type f -name 'MSBuild.dll' 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+                if [ -n "$msbuild_dll" ]; then
+                  echo "Found MSBuild.dll at: $msbuild_dll"
+                  mkdir -p "${RUNNER_TEMP:-/tmp}/msbuild-bin"
+                  printf '%s\n' '#!/bin/bash' "exec mono \"$msbuild_dll\" \"\$@\"" > "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                  chmod +x "${RUNNER_TEMP:-/tmp}/msbuild-bin/msbuild"
+                  export PATH="${RUNNER_TEMP:-/tmp}/msbuild-bin:$PATH"
+                  echo "${RUNNER_TEMP:-/tmp}/msbuild-bin" >> "$GITHUB_PATH"
+                  break
+                fi
+              done
+            fi
           fi
 
           echo "=== tool versions ==="
