@@ -47,12 +47,9 @@ jobs:
           submodules: false
           fetch-depth: 0
 
-      - name: Cache FNA dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            FNA/lib
-          key: fna-deps-${{ runner.os }}-${{ hashFiles('build.sh', 'patches/FNA.patch', 'patches/FNA-FNA3D-renderer.patch', '.gitmodules') }}
+      # NOTE: do not cache FNA/lib — restoring it makes the FNA submodule directory
+      # non-empty, which breaks `git submodule update --init` in build.sh (MSB-style
+      # "destination path already exists and is not an empty directory" failure).
 
       - name: Cache .NET tools and packages
         uses: actions/cache@v4
