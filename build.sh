@@ -387,6 +387,34 @@ nativelib_build_err() {
 	fi
 }
 
+# Rebuild ONLY SDL2 (with the virtual game controller patch) on top of the
+# prebuilt native libraries. Building the whole fnalibs stack from source is
+# fragile in CI: SDL's default branch is SDL3 now, FNA3D master has diverged
+# from the pinned FNA, and building MoltenVK takes ~1h. The virtual controller
+# lives entirely inside SDL, so swapping in a patched libSDL2.a is enough.
+build_patched_sdl_prebuilt() {
+	info "rebuilding SDL2 with virtual game controller patch"
+	cd "$script_dir/fnalibs-ios-builder-celeste" || cd_fail
+	if [ ! -d SDL2 ]; then
+		if ! git clone --depth 1 --branch SDL2 https://github.com/libsdl-org/SDL.git SDL2; then
+			error "failed to clone SDL2"
+			exit 1
+		fi
+	fi
+	cd SDL2 || cd_fail
+	apply_patch "$script_dir/patches/SDL-gamecontroller.patch"
+	if ! xcodebuild -project Xcode/SDL/SDL.xcodeproj -target "Static Library-iOS" -config Release -sdk iphoneos \
+		GCC_PREPROCESSOR_DEFINITIONS='$GCC_PREPROCESSOR_DEFINITIONS SDL_MAIN_HANDLED=1'; then
+		error "failed to build patched SDL2"
+		exit 1
+	fi
+	if ! cp Xcode/SDL/build/Release-iphoneos/libSDL2.a "$script_dir/celestemeow/libSDL2.a"; then
+		error "failed to copy patched libSDL2.a"
+		exit 1
+	fi
+	cd "$script_dir" || cd_fail
+}
+
 _use_prebuilt=0
 case "${USE_PREBUILT_NATIVELIBS:-}" in
 	1|[Yy]|[Yy][Ee][Ss]) _use_prebuilt=1 ;;
@@ -394,6 +422,11 @@ esac
 
 if [ "$_use_prebuilt" = "1" ]; then
 	copy_prebuilt_nativelibs
+	case "${ENABLE_VIRTUAL_GAMECONTROLLER:-}" in
+		[Yy]* )
+			build_patched_sdl_prebuilt
+			;;
+	esac
 else
 	if ! ./updatelibs.sh; then nativelib_build_err; fi
 	if [ -n "${ENABLE_VIRTUAL_GAMECONTROLLER:-}" ]; then
