@@ -112,10 +112,13 @@ jobs:
             if command -v brew >/dev/null 2>&1; then
               MONO_PREFIX="$(brew --prefix mono 2>/dev/null || true)"
             fi
+            MONO_BIN_DIR="$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")"
             for candidate in \
               /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild \
               "${MONO_PREFIX}/bin/msbuild" \
-              "$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/Current/bin/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/15.0/bin/msbuild" \
+              "${MONO_BIN_DIR}/msbuild" \
               /opt/homebrew/bin/msbuild \
               /usr/local/bin/msbuild; do
               if [ -n "$candidate" ] && [ -x "$candidate" ]; then
@@ -125,6 +128,28 @@ jobs:
                 break
               fi
             done
+
+            # Last resort: search under the mono installation for an msbuild executable/script.
+            if ! command -v msbuild >/dev/null 2>&1; then
+              echo "Still not found; searching under mono installation..."
+              SEARCH_ROOTS=()
+              [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
+              [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
+              [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+              for root in "${SEARCH_ROOTS[@]}"; do
+                [ -d "$root" ] || continue
+                candidate="$(find "$root" -type f \( -name 'msbuild' -o -name 'msbuild.sh' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+                if [ -n "$candidate" ]; then
+                  if [ ! -x "$candidate" ]; then
+                    chmod +x "$candidate" || true
+                  fi
+                  echo "Found msbuild at: $candidate"
+                  dirname "$candidate" >> "$GITHUB_PATH"
+                  export PATH="$(dirname "$candidate"):$PATH"
+                  break
+                fi
+              done
+            fi
           fi
 
           echo "mono=$(command -v mono || true)"
@@ -146,10 +171,13 @@ jobs:
             if command -v brew >/dev/null 2>&1; then
               MONO_PREFIX="$(brew --prefix mono 2>/dev/null || true)"
             fi
+            MONO_BIN_DIR="$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")"
             for candidate in \
               /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild \
               "${MONO_PREFIX}/bin/msbuild" \
-              "$(dirname "$(command -v mono 2>/dev/null || echo /usr/bin/mono)")/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/Current/bin/msbuild" \
+              "${MONO_PREFIX}/lib/mono/msbuild/15.0/bin/msbuild" \
+              "${MONO_BIN_DIR}/msbuild" \
               /opt/homebrew/bin/msbuild \
               /usr/local/bin/msbuild; do
               if [ -n "$candidate" ] && [ -x "$candidate" ]; then
@@ -159,6 +187,28 @@ jobs:
                 break
               fi
             done
+
+            # Last resort: search under the mono installation for an msbuild executable/script.
+            if ! command -v msbuild >/dev/null 2>&1; then
+              echo "Still not found; searching under mono installation..."
+              SEARCH_ROOTS=()
+              [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
+              [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
+              [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+              for root in "${SEARCH_ROOTS[@]}"; do
+                [ -d "$root" ] || continue
+                candidate="$(find "$root" -type f \( -name 'msbuild' -o -name 'msbuild.sh' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
+                if [ -n "$candidate" ]; then
+                  if [ ! -x "$candidate" ]; then
+                    chmod +x "$candidate" || true
+                  fi
+                  echo "Found msbuild at: $candidate"
+                  export PATH="$(dirname "$candidate"):$PATH"
+                  echo "$(dirname "$candidate")" >> "$GITHUB_PATH"
+                  break
+                fi
+              done
+            fi
           fi
 
           echo "=== tool versions ==="
