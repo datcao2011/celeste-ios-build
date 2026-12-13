@@ -47,6 +47,21 @@ jobs:
           submodules: false
           fetch-depth: 0
 
+      - name: Cache FNA dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            FNA/lib
+          key: fna-deps-${{ runner.os }}-${{ hashFiles('build.sh', 'patches/FNA.patch', 'patches/FNA-FNA3D-renderer.patch', '.gitmodules') }}
+
+      - name: Cache .NET tools and packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.dotnet/tools
+            ~/.nuget/packages
+          key: dotnet-${{ runner.os }}-ilspycmd-8.0.0.7246-preview3-${{ hashFiles('build.sh') }}
+
       - name: Validate required secrets
         shell: bash
         run: |
