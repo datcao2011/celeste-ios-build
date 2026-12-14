@@ -1,5 +1,5 @@
 diff --git a/src/video/uikit/SDL_uikitmetalview.m b/src/video/uikit/SDL_uikitmetalview.m
-index 3dc93b2..9412e94 100644
+index 3dc93b2..3a9166f 100644
 --- a/src/video/uikit/SDL_uikitmetalview.m
 +++ b/src/video/uikit/SDL_uikitmetalview.m
 @@ -35,7 +35,622 @@
@@ -34,7 +34,7 @@ index 3dc93b2..9412e94 100644
 +    }
 +    SDL_zero(desc);
 +    desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-+    desc.type = SDL_JoystickType_Gamecontroller;
++    desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
 +    desc.naxes = 4;    /* leftx, lefty, triggerleft, triggerright */
 +    desc.nbuttons = 6; /* A, B, X, Y, back, start */
 +    desc.axis_mask = (1 << SDL_CONTROLLER_AXIS_LEFTX) |
