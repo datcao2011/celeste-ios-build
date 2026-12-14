@@ -1,5 +1,5 @@
 diff --git a/src/video/uikit/SDL_uikitmetalview.m b/src/video/uikit/SDL_uikitmetalview.m
-index 3dc93b2..e8f8f4a 100644
+index 3dc93b2..82ab91b 100644
 --- a/src/video/uikit/SDL_uikitmetalview.m
 +++ b/src/video/uikit/SDL_uikitmetalview.m
 @@ -35,7 +35,328 @@
@@ -303,8 +303,8 @@ index 3dc93b2..e8f8f4a 100644
 +    _stick.frame = CGRectMake(sa.left + 20.0f, H - stickSize - 30.0f, stickSize, stickSize);
 +
 +    /* Right ABXY diamond (A bottom, B right, X left, Y top) */
-+    CGFloat d = 56.0f;
-+    CGFloat o = (d + 20.0f) * 0.5f;
++    CGFloat d = 52.0f;
++    CGFloat o = (d + 32.0f) * 0.5f;
 +    CGFloat cx = W - sa.right - 24.0f - d - o;
 +    CGFloat cy = H - 36.0f - d - o;
 +    _btnA.frame = CGRectMake(cx - d * 0.5f, cy + o - d * 0.5f, d, d);
