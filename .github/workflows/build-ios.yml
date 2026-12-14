@@ -24,7 +24,7 @@ concurrency:
 jobs:
   build-ipa:
     name: Build Celeste iOS IPA
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 90
 
     env:
@@ -173,6 +173,7 @@ jobs:
             [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
             [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
             [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+            [ -d /usr/local/Cellar/mono ] && SEARCH_ROOTS+=("/usr/local/Cellar/mono")
 
             local root
             for root in "${SEARCH_ROOTS[@]}"; do
@@ -267,6 +268,7 @@ jobs:
               [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
               [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
               [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+            [ -d /usr/local/Cellar/mono ] && SEARCH_ROOTS+=("/usr/local/Cellar/mono")
               for root in "${SEARCH_ROOTS[@]}"; do
                 [ -d "$root" ] || continue
                 candidate="$(find "$root" -type f \( -iname 'msbuild' -o -iname 'msbuild.sh' -o -iname 'msbuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
@@ -289,6 +291,7 @@ jobs:
               [ -n "${MONO_PREFIX}" ] && SEARCH_ROOTS+=("${MONO_PREFIX}/lib/mono" "${MONO_PREFIX}")
               [ -d /Library/Frameworks/Mono.framework ] && SEARCH_ROOTS+=("/Library/Frameworks/Mono.framework")
               [ -d /opt/homebrew/Cellar/mono ] && SEARCH_ROOTS+=("/opt/homebrew/Cellar/mono")
+            [ -d /usr/local/Cellar/mono ] && SEARCH_ROOTS+=("/usr/local/Cellar/mono")
               for root in "${SEARCH_ROOTS[@]}"; do
                 [ -d "$root" ] || continue
                 msbuild_dll="$(find "$root" -type f \( -iname 'MSBuild.dll' -o -iname 'MSBuild.exe' \) 2>/dev/null | grep -v '/vcpkg/' | sort -r | head -n 1 || true)"
