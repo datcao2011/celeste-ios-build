@@ -124,13 +124,25 @@ jobs:
 
           # Mono provides msbuild and .NET Framework reference assemblies needed by the legacy Xamarin.iOS project
           # and by the decompiled net452 Celeste build.
-          if ! command -v mono >/dev/null 2>&1; then
-            brew install mono
+          # Install the official universal Mono MDK pkg directly: Homebrew has
+          # no x64 bottles for macOS 26, so 'brew install mono' source-builds
+          # and hangs 50+ minutes on Intel runners (runs #21-#27).
+          if [ ! -x /Library/Frameworks/Mono.framework/Versions/Current/bin/msbuild ]; then
+            echo "Installing Mono MDK 6.12 (universal pkg)..."
+            MONO_MDK_PKG="${MONO_MDK_PKG:-https://download.mono-project.com/archive/6.12.0/macos-10-universal/MonoFramework-MDK-6.12.0.206.macos10.xamarin.universal.pkg}"
+            curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/mono-mdk.pkg" "$MONO_MDK_PKG"
+            sudo installer -pkg "$RUNNER_TEMP/mono-mdk.pkg" -target /
           fi
+          export PATH="/Library/Frameworks/Mono.framework/Versions/Current/bin:/Library/Frameworks/Mono.framework/Versions/Current/Commands:$PATH"
+          echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
+          echo "/Library/Frameworks/Mono.framework/Versions/Current/Commands" >> "$GITHUB_PATH"
 
-          # Ensure dotnet is available for ilspycmd / dotnet publish.
+          # dotnet comes from the actions/setup-dotnet step above (universal
+          # tarball, works on Intel). Never brew here — no x64 bottles on
+          # macOS 26 and 'brew install dotnet-sdk' would source-build.
           if ! command -v dotnet >/dev/null 2>&1; then
-            brew install dotnet-sdk || brew install dotnet
+            echo "::error title=dotnet missing::actions/setup-dotnet did not put dotnet on PATH"
+            exit 1
           fi
 
           # Xamarin.iOS is not pre-installed on modern macOS runners, but celestemeow.csproj
@@ -211,17 +223,6 @@ jobs:
           # Locate msbuild (may be installed but not on PATH).
           if ! command -v msbuild >/dev/null 2>&1; then
             echo "msbuild not found on PATH; searching common locations..."
-            locate_msbuild || true
-          fi
-
-          # If Homebrew mono is missing msbuild, install the official Mono MDK which includes it.
-          if ! command -v msbuild >/dev/null 2>&1; then
-            echo "msbuild still not found; installing official Mono MDK..."
-            MONO_MDK_PKG="${MONO_MDK_PKG:-https://download.mono-project.com/archive/6.12.0/macos-10-universal/MonoFramework-MDK-6.12.0.206.macos10.xamarin.universal.pkg}"
-            curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/mono-mdk.pkg" "$MONO_MDK_PKG"
-            sudo installer -pkg "$RUNNER_TEMP/mono-mdk.pkg" -target /
-            export PATH="/Library/Frameworks/Mono.framework/Versions/Current/bin:$PATH"
-            echo "/Library/Frameworks/Mono.framework/Versions/Current/bin" >> "$GITHUB_PATH"
             locate_msbuild || true
           fi
 
