@@ -42,6 +42,9 @@ namespace celestemeow
         [ObjCRuntime.MonoPInvokeCallback(typeof(SDL2.SDL.SDL_main_func))]
         static int FakeMain(int argc, IntPtr argv)
         {
+            // Launcher first: blocks the main run loop until LAUNCH, writing
+            // the config the game + native overlay read when they boot.
+            celestemeow.LauncherUI.ShowAndWait();
             RealMain(realArgs);
             return 0;
         }
