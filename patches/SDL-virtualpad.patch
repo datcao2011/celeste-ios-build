@@ -1,17 +1,18 @@
 diff --git a/src/video/uikit/SDL_uikitmetalview.m b/src/video/uikit/SDL_uikitmetalview.m
-index 3dc93b2..82ab91b 100644
+index 3dc93b2..9412e94 100644
 --- a/src/video/uikit/SDL_uikitmetalview.m
 +++ b/src/video/uikit/SDL_uikitmetalview.m
-@@ -35,7 +35,328 @@
+@@ -35,7 +35,622 @@
  
  #import "SDL_uikitwindow.h"
  #import "SDL_uikitmetalview.h"
++#import <UIKit/UIKit.h>
 +#import <GameController/GameController.h>
 +#import "../../events/SDL_keyboard_c.h"
 +#include "SDL_joystick.h"
 +#include "SDL_gamecontroller.h"
  
-+#pragma mark - On-screen virtual gamepad (Xbox-style, translucent)
++#pragma mark - On-screen virtual gamepad (Xbox-style, translucent, config-driven)
 +
 +static void VPadSetKey(BOOL down, SDL_Scancode code)
 +{
@@ -54,10 +55,143 @@ index 3dc93b2..82ab91b 100644
 +    }
 +}
 +
++static void VPadDetachVirtualGamepad(void)
++{
++    if (vpad_joystick) {
++        SDL_JoystickClose(vpad_joystick);
++        vpad_joystick = NULL;
++    }
++}
++
++#pragma mark - Launcher config (shared JSON blob, see CelesteLauncher/LauncherConfig.swift)
++
++#define VPAD_CONFIG_KEY @"CelesteLauncherConfig"
++
++/* Element names must match Swift OverlayElement rawValues exactly. */
++static NSString * const VPadElementStick = @"stick";
++static NSString * const VPadElementAbxy  = @"abxy";
++static NSString * const VPadElementLT    = @"lt";
++static NSString * const VPadElementRT    = @"rt";
++static NSString * const VPadElementMenu  = @"menu";
++static NSString * const VPadElementEnter = @"enter";
++
++static NSDictionary *VPadConfigCopy(void)
++{
++    NSData *data = [[NSUserDefaults standardUserDefaults] dataForKey:VPAD_CONFIG_KEY];
++    if (!data) {
++        return nil;
++    }
++    return [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
++}
++
++static BOOL VPadCfgBool(NSDictionary *cfg, NSString *key, BOOL def)
++{
++    NSNumber *n = cfg[key];
++    return n ? [n boolValue] : def;
++}
++
++static float VPadCfgFloat(NSDictionary *cfg, NSString *key, float def)
++{
++    NSNumber *n = cfg[key];
++    return n ? [n floatValue] : def;
++}
++
++static CGPoint VPadCfgPoint(NSDictionary *cfg, NSString *element)
++{
++    NSDictionary *p = cfg[@"positions"][element];
++    NSNumber *x = p[@"x"];
++    NSNumber *y = p[@"y"];
++    if (!x || !y) {
++        return CGPointZero; /* caller falls back to defaults */
++    }
++    return CGPointMake([x floatValue], [y floatValue]);
++}
++
++/* Per-element value from a dict (elementSizes / elementOpacity), default if
++ * absent. Zero is treated as unset for these (no meaningful zero size, and
++ * zero opacity means "hidden" which the show flag already covers). */
++static float VPadCfgElementFloat(NSDictionary *cfg, NSString *dictKey, NSString *element, float def)
++{
++    float v = [cfg[dictKey][element] floatValue];
++    return (v > 0.0f) ? v : def;
++}
++
++/* DEFAULT POSITIONS — must stay in sync with OverlayGeometry.defaultPosition. */
++static CGPoint VPadDefaultPos(NSString *element)
++{
++    if ([element isEqualToString:VPadElementStick]) return CGPointMake(0.10f, 0.62f);
++    if ([element isEqualToString:VPadElementAbxy])  return CGPointMake(0.88f, 0.62f);
++    if ([element isEqualToString:VPadElementLT])    return CGPointMake(0.12f, 0.10f);
++    if ([element isEqualToString:VPadElementRT])    return CGPointMake(0.88f, 0.10f);
++    if ([element isEqualToString:VPadElementMenu])  return CGPointMake(0.44f, 0.10f);
++    return CGPointMake(0.56f, 0.10f); /* enter */
++}
++
++/* EFFECTIVE SIZE RULE — must stay in sync with OverlayGeometry:
++ * effectiveSize = baseSize * overlayScale * elementSizes[element]. */
++static CGSize VPadEffectiveSize(NSDictionary *cfg, NSString *element)
++{
++    float s = VPadCfgFloat(cfg, @"overlayScale", 1.0f) *
++              VPadCfgElementFloat(cfg, @"elementSizes", element, 1.0f);
++    if ([element isEqualToString:VPadElementStick]) {
++        return CGSizeMake(130.0f * s, 130.0f * s);
++    }
++    if ([element isEqualToString:VPadElementAbxy]) {
++        float d = 52.0f * s;
++        float gap = VPadCfgFloat(cfg, @"buttonGap", 32.0f) * s;
++        return CGSizeMake(2.0f * d + gap, 2.0f * d + gap);
++    }
++    if ([element isEqualToString:VPadElementLT] || [element isEqualToString:VPadElementRT]) {
++        return CGSizeMake(130.0f * s, 50.0f * s);
++    }
++    return CGSizeMake(90.0f * s, 34.0f * s); /* menu / enter pills */
++}
++
++/* EFFECTIVE OPACITY RULE — elementOpacity[element] ?? overlayOpacity. */
++static float VPadEffectiveOpacity(NSDictionary *cfg, NSString *element)
++{
++    float v = VPadCfgElementFloat(cfg, @"elementOpacity", element, -1.0f);
++    if (v >= 0.0f) {
++        return v;
++    }
++    return VPadCfgFloat(cfg, @"overlayOpacity", 0.35f);
++}
++
++/* Center a point-clamped rect: normalized (0..1) safe-area coords denote the
++ * element CENTER; clamp so it stays fully inside the safe area rect. */
++static CGRect VPadFrameForElement(NSDictionary *cfg, NSString *element, CGRect safeRect)
++{
++    CGSize size = VPadEffectiveSize(cfg, element);
++    CGPoint n = VPadCfgPoint(cfg, element);
++    if (CGPointEqualToPoint(n, CGPointZero)) {
++        n = VPadDefaultPos(element);
++    }
++    CGFloat cx = safeRect.origin.x + n.x * safeRect.size.width;
++    CGFloat cy = safeRect.origin.y + n.y * safeRect.size.height;
++    CGFloat halfW = size.width * 0.5f;
++    CGFloat halfH = size.height * 0.5f;
++    cx = MIN(MAX(safeRect.origin.x + halfW, cx), safeRect.origin.x + safeRect.size.width - halfW);
++    cy = MIN(MAX(safeRect.origin.y + halfH, cy), safeRect.origin.y + safeRect.size.height - halfH);
++    return CGRectMake(cx - halfW, cy - halfH, size.width, size.height);
++}
++
++static UIImpactFeedbackGenerator *vpadHaptics = nil;
++
++static void VPadTap(void)
++{
++    static dispatch_once_t onceToken;
++    dispatch_once(&onceToken, ^{
++        vpadHaptics = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
++        [vpadHaptics prepare];
++    });
++    [vpadHaptics impactOccurred];
++}
++
 +@interface VPadButton : UIButton
 +@property (nonatomic, assign) SDL_Scancode scancode;
 +@property (nonatomic, assign) int gamepadButton;
 +@property (nonatomic, assign) int gamepadAxis;
++@property (nonatomic, strong) UIView *flash;
 +@end
 +
 +@implementation VPadButton
@@ -76,6 +210,17 @@ index 3dc93b2..82ab91b 100644
 +        self.layer.borderWidth = 1.0f;
 +        self.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.5f].CGColor;
 +        [self setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++
++        /* Subtle white lit state while pressed (matches the launcher's
++         * FlashButton: white overlay, no scale, brief). */
++        _flash = [[UIView alloc] initWithFrame:self.bounds];
++        _flash.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.25f];
++        _flash.layer.cornerRadius = 12.0f;
++        _flash.userInteractionEnabled = NO;
++        _flash.alpha = 0.0f;
++        _flash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++        [self addSubview:_flash];
++
 +        [self addTarget:self action:@selector(vpadDown) forControlEvents:UIControlEventTouchDown];
 +        [self addTarget:self action:@selector(vpadUp) forControlEvents:UIControlEventTouchUpInside];
 +        [self addTarget:self action:@selector(vpadUp) forControlEvents:UIControlEventTouchUpOutside];
@@ -86,6 +231,10 @@ index 3dc93b2..82ab91b 100644
 +
 +- (void)vpadDown
 +{
++    _flash.alpha = 1.0f;
++    if (VPadCfgBool(VPadConfigCopy(), @"haptics", YES)) {
++        VPadTap();
++    }
 +    if (vpad_joystick) {
 +        if (_gamepadAxis >= 0) {
 +            SDL_JoystickSetVirtualAxis(vpad_joystick, _gamepadAxis, 32767);
@@ -100,6 +249,7 @@ index 3dc93b2..82ab91b 100644
 +
 +- (void)vpadUp
 +{
++    _flash.alpha = 0.0f;
 +    if (vpad_joystick) {
 +        if (_gamepadAxis >= 0) {
 +            SDL_JoystickSetVirtualAxis(vpad_joystick, _gamepadAxis, 0);
@@ -118,6 +268,7 @@ index 3dc93b2..82ab91b 100644
 +@property (nonatomic, strong) UIView *knob;
 +@property (nonatomic, assign) CGPoint homePoint;
 +@property (nonatomic, strong) UITouch *activeTouch;
++@property (nonatomic, assign) float deadzone;
 +@end
 +
 +@implementation VPadStick
@@ -126,6 +277,7 @@ index 3dc93b2..82ab91b 100644
 +{
 +    self = [super initWithFrame:frame];
 +    if (self) {
++        _deadzone = 0.30f;
 +        self.backgroundColor = [UIColor colorWithWhite:0.08f alpha:0.85f];
 +        self.layer.cornerRadius = frame.size.width * 0.5f;
 +        self.layer.borderWidth = 1.0f;
@@ -190,6 +342,12 @@ index 3dc93b2..82ab91b 100644
 +- (void)updateKnobForTouch:(UITouch *)touch
 +{
 +    CGPoint p = [touch locationInView:self];
++    [self dragToPoint:p];
++}
++
++/* Shared by direct touches and the floating-stick overlay routing. */
++- (void)dragToPoint:(CGPoint)p
++{
 +    CGFloat maxR = self.bounds.size.width * 0.5f - _knob.bounds.size.width * 0.5f;
 +    CGFloat dx = p.x - _homePoint.x;
 +    CGFloat dy = p.y - _homePoint.y;
@@ -209,6 +367,17 @@ index 3dc93b2..82ab91b 100644
 +
 +- (void)applyAxesX:(CGFloat)nx y:(CGFloat)ny
 +{
++    /* Radial deadzone, then renormalize the remaining range to 0..1. */
++    CGFloat r = sqrtf((float)(nx * nx + ny * ny));
++    if (r <= (CGFloat)_deadzone || r <= 0.0f) {
++        nx = 0.0f;
++        ny = 0.0f;
++    } else if (r < 1.0f) {
++        CGFloat f = ((r - (CGFloat)_deadzone) / (1.0f - (CGFloat)_deadzone)) / r;
++        nx *= f;
++        ny *= f;
++    }
++
 +    if (vpad_joystick) {
 +        SDL_JoystickSetVirtualAxis(vpad_joystick, 0, (Sint16)(nx * 32767.0f));
 +        SDL_JoystickSetVirtualAxis(vpad_joystick, 1, (Sint16)(ny * 32767.0f));
@@ -224,6 +393,7 @@ index 3dc93b2..82ab91b 100644
 +@end
 +
 +@interface VPadOverlay : UIView
++@property (nonatomic, strong) NSDictionary *config;
 +@property (nonatomic, strong) VPadStick *stick;
 +@property (nonatomic, strong) VPadButton *btnA;
 +@property (nonatomic, strong) VPadButton *btnB;
@@ -233,6 +403,10 @@ index 3dc93b2..82ab91b 100644
 +@property (nonatomic, strong) VPadButton *btnRT;
 +@property (nonatomic, strong) VPadButton *btnMenu;
 +@property (nonatomic, strong) VPadButton *btnStart;
++@property (nonatomic, strong) UILabel *fpsLabel;
++@property (nonatomic, strong) CADisplayLink *fpsLink;
++@property (nonatomic, assign) NSInteger fpsFrames;
++@property (nonatomic, strong) NSDate *fpsStamp;
 +@end
 +
 +@implementation VPadOverlay
@@ -250,9 +424,10 @@ index 3dc93b2..82ab91b 100644
 +{
 +    self = [super initWithFrame:frame];
 +    if (self) {
-+        self.alpha = 0.35f;
++        _config = VPadConfigCopy();
 +
 +        _stick = [[VPadStick alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 130.0f, 130.0f)];
++        _stick.deadzone = VPadCfgFloat(_config, @"deadzone", 0.30f);
 +        [self addSubview:_stick];
 +
 +        _btnA = [VPadOverlay buttonWithText:@"A" scancode:SDL_SCANCODE_Z color:[UIColor colorWithRed:0.20f green:0.65f blue:0.25f alpha:1.0f]];
@@ -274,77 +449,237 @@ index 3dc93b2..82ab91b 100644
 +        for (VPadButton *button in [NSArray arrayWithObjects:_btnA, _btnB, _btnX, _btnY, _btnLT, _btnRT, _btnMenu, _btnStart, nil]) {
 +            [self addSubview:button];
 +        }
++
++        _fpsLabel = [[UILabel alloc] initWithFrame:CGRectZero];
++        _fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0f weight:UIFontWeightSemibold];
++        _fpsLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.8f];
++        _fpsLabel.textAlignment = NSTextAlignmentCenter;
++        _fpsLabel.userInteractionEnabled = NO;
++        _fpsLabel.hidden = YES;
++        _fpsLabel.layer.cornerRadius = 8.0f;
++        _fpsLabel.clipsToBounds = YES;
++        _fpsLabel.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.45f];
++        [self addSubview:_fpsLabel];
++
++        _fpsStamp = [NSDate date];
++        _fpsLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(fpsTick)];
++        [_fpsLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 +    }
 +    return self;
 +}
 +
-+/* Touches on empty overlay space fall through to the game view. */
++- (void)fpsTick
++{
++    _fpsFrames++;
++    NSDate *now = [NSDate date];
++    NSTimeInterval elapsed = [now timeIntervalSinceDate:_fpsStamp];
++    if (elapsed >= 0.5) {
++        _fpsLabel.text = [NSString stringWithFormat:@"%ld FPS", (long)lround((double)_fpsFrames / elapsed)];
++        _fpsFrames = 0;
++        _fpsStamp = now;
++    }
++}
++
++- (void)dealloc
++{
++    [_fpsLink invalidate];
++}
++
++- (void)setConfig:(NSDictionary *)config
++{
++    _config = config;
++    _stick.deadzone = VPadCfgFloat(config, @"deadzone", 0.30f);
++    [self setNeedsLayout];
++}
++
++/* Touches on empty overlay space fall through to the game view — except in
++ * the floating-stick activation zone (left ~45% / bottom ~55% of the safe
++ * area) when the joystick is set to "Floating". */
 +- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
 +{
 +    UIView *hit = [super hitTest:point withEvent:event];
-+    return (hit == self) ? nil : hit;
++    if (hit != self) {
++        return hit;
++    }
++    if (!VPadCfgBool(_config, @"stickFixed", YES) && [self pointInStickZone:point]) {
++        return self;
++    }
++    return nil;
++}
++
++- (BOOL)pointInStickZone:(CGPoint)point
++{
++    CGRect safe = [self safeAreaRect];
++    return point.x <= safe.origin.x + safe.size.width * 0.45f &&
++           point.y >= safe.origin.y + safe.size.height * 0.45f;
++}
++
++- (CGRect)safeAreaRect
++{
++    UIEdgeInsets sa = UIEdgeInsetsZero;
++    if (@available(iOS 11.0, *)) {
++        sa = self.safeAreaInsets;
++    }
++    return UIEdgeInsetsInsetRect(self.bounds, sa);
++}
++
++- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++{
++    if (VPadCfgBool(_config, @"stickFixed", YES)) {
++        return;
++    }
++    UITouch *touch = [touches anyObject];
++    CGPoint p = [touch locationInView:self];
++    if (![self pointInStickZone:p]) {
++        return;
++    }
++    CGRect stickFrame = CGRectMake(p.x - _stick.bounds.size.width * 0.5f,
++                                   p.y - _stick.bounds.size.height * 0.5f,
++                                   _stick.bounds.size.width,
++                                   _stick.bounds.size.height);
++    _stick.frame = stickFrame;
++    _stick.hidden = NO;
++    [_stick dragToPoint:[touch locationInView:_stick]];
++}
++
++- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++{
++    if (VPadCfgBool(_config, @"stickFixed", YES) || _stick.hidden) {
++        return;
++    }
++    UITouch *touch = [touches anyObject];
++    CGPoint p = [touch locationInView:self];
++    if ([self pointInStickZone:p]) {
++        [_stick dragToPoint:[touch locationInView:_stick]];
++    }
++}
++
++- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++{
++    if (!VPadCfgBool(_config, @"stickFixed", YES)) {
++        _stick.hidden = YES;
++        [_stick applyAxesX:0.0f y:0.0f];
++    }
++}
++
++- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
++{
++    [self touchesEnded:touches withEvent:event];
 +}
 +
 +- (void)layoutSubviews
 +{
 +    [super layoutSubviews];
++    NSDictionary *cfg = _config ?: @{};
++    CGRect safe = [self safeAreaRect];
 +    CGFloat W = self.bounds.size.width;
 +    CGFloat H = self.bounds.size.height;
 +
-+    UIEdgeInsets sa = UIEdgeInsetsZero;
-+    if (@available(iOS 11.0, *)) {
-+        if (self.window) {
-+            sa = self.window.safeAreaInsets;
-+        }
-+    }
++    BOOL showStick = VPadCfgBool(cfg, @"stickFixed", YES);
++    _stick.hidden = !showStick;
++    _stick.frame = VPadFrameForElement(cfg, VPadElementStick, safe);
 +
-+    /* Left thumbstick */
-+    CGFloat stickSize = 130.0f;
-+    _stick.frame = CGRectMake(sa.left + 20.0f, H - stickSize - 30.0f, stickSize, stickSize);
-+
-+    /* Right ABXY diamond (A bottom, B right, X left, Y top) */
-+    CGFloat d = 52.0f;
-+    CGFloat o = (d + 32.0f) * 0.5f;
-+    CGFloat cx = W - sa.right - 24.0f - d - o;
-+    CGFloat cy = H - 36.0f - d - o;
++    /* ABXY diamond (A bottom, B right, X left, Y top) inside its cluster rect. */
++    CGRect abxy = VPadFrameForElement(cfg, VPadElementAbxy, safe);
++    float s = VPadCfgFloat(cfg, @"overlayScale", 1.0f) *
++              VPadCfgElementFloat(cfg, @"elementSizes", VPadElementAbxy, 1.0f);
++    float d = 52.0f * s;
++    float gap = VPadCfgFloat(cfg, @"buttonGap", 32.0f) * s;
++    float o = (d + gap) * 0.5f;
++    CGFloat cx = abxy.origin.x + abxy.size.width * 0.5f;
++    CGFloat cy = abxy.origin.y + abxy.size.height * 0.5f;
 +    _btnA.frame = CGRectMake(cx - d * 0.5f, cy + o - d * 0.5f, d, d);
 +    _btnY.frame = CGRectMake(cx - d * 0.5f, cy - o - d * 0.5f, d, d);
 +    _btnX.frame = CGRectMake(cx - o - d * 0.5f, cy - d * 0.5f, d, d);
 +    _btnB.frame = CGRectMake(cx + o - d * 0.5f, cy - d * 0.5f, d, d);
 +
-+    /* Large triggers at the top corners */
-+    _btnLT.frame = CGRectMake(sa.left + 20.0f, sa.top + 12.0f, 130.0f, 50.0f);
-+    _btnRT.frame = CGRectMake(W - sa.right - 150.0f, sa.top + 12.0f, 130.0f, 50.0f);
-+
-+    /* MENU (pause/back) and ENTER (confirm/advance) pills, top center */
-+    _btnMenu.frame = CGRectMake(W * 0.5f - 100.0f, sa.top + 12.0f, 90.0f, 34.0f);
-+    _btnStart.frame = CGRectMake(W * 0.5f + 10.0f, sa.top + 12.0f, 90.0f, 34.0f);
++    _btnLT.frame = VPadFrameForElement(cfg, VPadElementLT, safe);
++    _btnRT.frame = VPadFrameForElement(cfg, VPadElementRT, safe);
++    _btnMenu.frame = VPadFrameForElement(cfg, VPadElementMenu, safe);
++    _btnStart.frame = VPadFrameForElement(cfg, VPadElementEnter, safe);
 +    _btnMenu.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
 +    _btnStart.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
++
++    /* Per-element opacity: elementOpacity[element] ?? overlayOpacity. */
++    _stick.alpha = VPadEffectiveOpacity(cfg, VPadElementStick);
++    _btnA.alpha = VPadEffectiveOpacity(cfg, VPadElementAbxy);
++    _btnB.alpha = VPadEffectiveOpacity(cfg, VPadElementAbxy);
++    _btnX.alpha = VPadEffectiveOpacity(cfg, VPadElementAbxy);
++    _btnY.alpha = VPadEffectiveOpacity(cfg, VPadElementAbxy);
++    _btnLT.alpha = VPadEffectiveOpacity(cfg, VPadElementLT);
++    _btnRT.alpha = VPadEffectiveOpacity(cfg, VPadElementRT);
++    _btnMenu.alpha = VPadEffectiveOpacity(cfg, VPadElementMenu);
++    _btnStart.alpha = VPadEffectiveOpacity(cfg, VPadElementEnter);
++
++    /* FPS counter, top-left inside the safe area. */
++    _fpsLabel.hidden = !VPadCfgBool(cfg, @"showFPSCounter", NO);
++    _fpsLabel.frame = CGRectMake(safe.origin.x + 12.0f, safe.origin.y + 10.0f, 74.0f, 26.0f);
 +}
 +
 +@end
 +
 +@interface SDL_uikitmetalview ()
 +@property (nonatomic, strong) VPadOverlay *padOverlay;
++@property (nonatomic, strong) id configObserver;
 +@end
  
  @implementation SDL_uikitmetalview
  
-@@ -54,6 +375,16 @@ - (instancetype)initWithFrame:(CGRect)frame
+@@ -52,11 +667,57 @@ - (instancetype)initWithFrame:(CGRect)frame
+         self.tag = SDL_METALVIEW_TAG;
+         self.layer.contentsScale = scale;
          [self updateDrawableSize];
++
++        if (@available(iOS 15, *) && [GCController controllers].count == 0 && ![GCKeyboard coalescedKeyboard]) {
++            if (!self.padOverlay && VPadCfgBool(VPadConfigCopy(), @"showOverlay", YES)) {
++                VPadAttachVirtualGamepad();
++                self.padOverlay = [[VPadOverlay alloc] initWithFrame:self.bounds];
++                self.padOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++                self.padOverlay.userInteractionEnabled = YES;
++                [self addSubview:self.padOverlay];
++
++                /* Re-read the launcher config whenever it changes (returning
++                 * from the launcher, toggling settings) and re-attach/detach
++                 * the virtual controller to match showOverlay. */
++                NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
++                __weak SDL_uikitmetalview *weakSelf = self;
++                self.configObserver = [[NSNotificationCenter defaultCenter]
++                    addObserverForName:NSUserDefaultsDidChangeNotification
++                                object:defaults
++                                 queue:[NSOperationQueue mainQueue]
++                            usingBlock:^(NSNotification *note) {
++                    SDL_uikitmetalview *strongSelf = weakSelf;
++                    if (!strongSelf) {
++                        return;
++                    }
++                    NSDictionary *cfg = VPadConfigCopy();
++                    BOOL show = VPadCfgBool(cfg, @"showOverlay", YES);
++                    if (show && !strongSelf.padOverlay) {
++                        VPadAttachVirtualGamepad();
++                        strongSelf.padOverlay = [[VPadOverlay alloc] initWithFrame:strongSelf.bounds];
++                        strongSelf.padOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++                        [strongSelf addSubview:strongSelf.padOverlay];
++                    } else if (!show && strongSelf.padOverlay) {
++                        [strongSelf.padOverlay removeFromSuperview];
++                        strongSelf.padOverlay = nil;
++                        VPadDetachVirtualGamepad();
++                    }
++                    strongSelf.padOverlay.config = cfg;
++                }];
++            }
++        }
      }
  
-+    if (@available(iOS 15, *) && [GCController controllers].count == 0 && ![GCKeyboard coalescedKeyboard]) {
-+        if (!self.padOverlay) {
-+            VPadAttachVirtualGamepad();
-+            self.padOverlay = [[VPadOverlay alloc] initWithFrame:self.bounds];
-+            self.padOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-+            self.padOverlay.userInteractionEnabled = YES;
-+            [self addSubview:self.padOverlay];
-+        }
-+    }
-+
      return self;
  }
  
++- (void)dealloc
++{
++    if (_configObserver) {
++        [[NSNotificationCenter defaultCenter] removeObserver:_configObserver];
++    }
++}
++
+ /* Set the size of the metal drawables when the view is resized. */
+ - (void)layoutSubviews
+ {

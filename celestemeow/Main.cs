@@ -28,6 +28,11 @@ namespace celestemeow
             Console.WriteLine("setting SDL hint FNA3D_FORCE_DRIVER to Metal");
             SDL2.SDL.SDL_SetHint("FNA3D_FORCE_DRIVER", "Metal");
 
+            // Launcher settings: background thread waits for the game to boot,
+            // then applies fpsCap/vsync/volumes from the launcher config
+            // (overlay settings are applied natively by the SDL patch).
+            LauncherSettings.Start();
+
             realArgs = args;
             SDL2.SDL.SDL_UIKitRunApp(0, IntPtr.Zero, FakeMain);
         }
