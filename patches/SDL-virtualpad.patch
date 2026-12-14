@@ -7,7 +7,7 @@ index 3dc93b2..8d13cba 100644
  #import "SDL_uikitwindow.h"
  #import "SDL_uikitmetalview.h"
 +#import <GameController/GameController.h>
-+#import "../events/SDL_keyboard_c.h"
++#import "../../events/SDL_keyboard_c.h"
  
 +#pragma mark - On-screen virtual gamepad (Xbox-style, translucent)
 +
