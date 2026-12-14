@@ -11,7 +11,7 @@ on:
       enable_virtual_gamecontroller:
         description: "Enable virtual on-screen game controller patch (rebuilds patched SDL2 on top of prebuilt natives)."
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
