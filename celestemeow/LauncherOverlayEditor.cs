@@ -131,28 +131,21 @@ namespace celestemeow
                 }
                 _pos[key] = p;
 
-                _size[key] = savedSize != null && savedSize[k] != null ? (float)savedSize[k].DoubleValue : 1.0f;
-                _opacity[key] = savedOpacity != null && savedOpacity[k] != null
-                    ? (float)savedOpacity[k].DoubleValue
+                NSNumber savedN = savedSize != null ? savedSize[k] as NSNumber : null;
+                _size[key] = savedN != null ? (float)savedN.DoubleValue : 1.0f;
+                NSNumber savedO = savedOpacity != null ? savedOpacity[k] as NSNumber : null;
+                _opacity[key] = savedO != null
+                    ? (float)savedO.DoubleValue
                     : LauncherUI.GetFloat(cfg, "overlayOpacity", 0.35f);
-                _enabled[key] = savedEnabled == null || savedEnabled[k] == null || savedEnabled[k].BoolValue;
+                NSNumber savedE = savedEnabled != null ? savedEnabled[k] as NSNumber : null;
+                _enabled[key] = savedE == null || savedE.BoolValue;
             }
         }
 
         public override void ViewDidLoad()
         {
             base.ViewDidLoad();
-            View.BackgroundColor = UIColor.Black;
-
-            CAGradientLayer bg = new CAGradientLayer();
-            bg.Colors = new CGColor[]
-            {
-                UIColor.FromRGB(0.06f, 0.05f, 0.16f).CGColor,
-                UIColor.FromRGB(0.14f, 0.14f, 0.24f).CGColor
-            };
-            bg.Frame = View.Bounds;
-            bg.AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight;
-            View.Layer.InsertSublayer(bg, 0);
+            View.BackgroundColor = UIColor.FromRGB(0.09f, 0.08f, 0.18f);
 
             BuildToolbar();
             BuildCanvas();
@@ -285,10 +278,7 @@ namespace celestemeow
             });
             ghost.AddGestureRecognizer(pan);
 
-            UITapGestureRecognizer tap = new UITapGestureRecognizer(delegate
-            {
-                Select(key);
-            });
+            UITapGestureRecognizer tap = new UITapGestureRecognizer((UITapGestureRecognizer g) => Select(key));
             ghost.AddGestureRecognizer(tap);
 
             return ghost;
