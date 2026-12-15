@@ -2,6 +2,18 @@
 //  PlayTabView.swift
 //  PLAY tab: key art, LAUNCH, info row, save slot card.
 //
+//  Layout contract (small/old 16:9 iPhones in landscape — iPhone 8 / SE 2/3,
+//  ~667x375pt, zero side safe area):
+//  - Everything lives in ONE VStack inside a GeometryReader — elements are
+//    laid out relative to each other and can never overlap.
+//  - geo.size.height < 400 switches to the COMPACT layout: no in-content
+//    title (CELESTE stays in the sidebar), smaller LAUNCH button (~52pt,
+//    still ≥44pt touch target), info pills collapsed to one summary line,
+//    save card as a slim row with Backup/Edit controls in a Menu (ellipsis).
+//  - A ScrollView is the last-resort fallback: when content exceeds the
+//    viewport nothing becomes unreachable.
+//  - Sizing uses GeometryReader only — never UIScreen.main.bounds.
+//
 
 import SwiftUI
 
@@ -14,72 +26,153 @@ struct PlayTabView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let compact = geo.size.height < 400
             ZStack {
                 // Key art: layered mountain silhouettes with slow drift
                 MountainArt()
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
 
-                VStack(alignment: .trailing, spacing: 14) {
-                    Spacer()
-
-                    // Primary LAUNCH button — glowing, pulsing
-                    GlowButton(title: "LAUNCH", color: Color(red: 1.0, green: 0.52, blue: 0.63)) {
-                        onLaunch()
-                    }
-                    .scaleEffect(pulse ? 1.03 : 1.0)
-                    .animation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true), value: pulse)
-                    .onAppear { pulse = true }
-
-                    // Info row
-                    HStack(spacing: 10) {
-                        infoPill("\(config.fpsCap == LauncherConfig.fpsUnlimited ? "Unlimited" : "\(config.fpsCap)") FPS")
-                        infoPill(resolutionLabel)
-                        infoPill("Controls: \(config.layoutPreset)")
-                        if let last = config.lastPlayed {
-                            infoPill("Last played: \(RelativeDateTimeFormatter().localizedString(for: last, relativeTo: Date()))")
-                        }
-                    }
-                    .font(.system(size: 12, design: .monospaced))
-
-                    // Save slot card + quick actions
-                    HStack(spacing: 12) {
-                        GlassCard(corner: 16) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Save slot")
-                                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundColor(Color.white.opacity(0.5))
-                                Text("Chapter \(max(config.chapterProgress, 1)) · \(formatPlayTime(config.playTimeSeconds)) · \(config.strawberries) ★")
-                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                    .foregroundColor(.white)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .trailing, spacing: compact ? 10 : 14) {
+                        if !compact {
+                            // Regular heights only: title in the content area.
+                            // Compact keeps CELESTE in the sidebar exclusively.
+                            HStack(spacing: 8) {
+                                pixelHeading("CELESTE", size: 26)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Spacer()
                             }
-                            .frame(maxWidth: 320, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        VStack(spacing: 10) {
-                            smallAction("arrow.up.doc", "Backup save") { backupSave() }
-                            smallAction("slider.horizontal.3", "Edit controls layout") { onEditControls() }
+                        Spacer(minLength: compact ? 6 : 16)
+
+                        // Primary LAUNCH button — glowing, pulsing
+                        GlowButton(title: "LAUNCH",
+                                   color: Color(red: 1.0, green: 0.52, blue: 0.63),
+                                   compact: compact) {
+                            onLaunch()
+                        }
+                        .scaleEffect(pulse ? 1.03 : 1.0)
+                        .animation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true), value: pulse)
+                        .onAppear { pulse = true }
+
+                        // Info row: pills (regular) or one summary line (compact)
+                        if compact {
+                            HStack {
+                                Spacer()
+                                infoPill(summaryLine, fillWidth: true)
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                infoPill(fpsLabel)
+                                infoPill(resolutionLabel)
+                                infoPill("Controls: \(config.layoutPreset)")
+                                if let last = config.lastPlayed {
+                                    infoPill("Last played: \(RelativeDateTimeFormatter().localizedString(for: last, relativeTo: Date()))")
+                                }
+                            }
+                            .font(.system(size: 12, design: .monospaced))
+                        }
+
+                        // Save slot card + quick actions
+                        if compact {
+                            compactSaveRow
+                        } else {
+                            regularSaveRow
                         }
                     }
-                    .padding(.bottom, 18)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .bottom)
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             }
         }
     }
 
-    private var resolutionLabel: String {
-        let scale = config.resolutionScale
-        let base = 1080
-        return "\(Int((Float(base) * scale).rounded()))p"
+    // MARK: - Derived labels
+
+    private var fpsLabel: String {
+        config.fpsCap == LauncherConfig.fpsUnlimited ? "Unlimited FPS" : "\(config.fpsCap) FPS"
     }
 
-    private func infoPill(_ text: String) -> some View {
+    /// Compact single-line summary, e.g. "60 FPS · 1080p · Default".
+    private var summaryLine: String {
+        var parts = [fpsLabel, resolutionLabel, config.layoutPreset]
+        if let last = config.lastPlayed {
+            parts.append("Last: \(RelativeDateTimeFormatter().localizedString(for: last, relativeTo: Date()))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Save rows
+
+    private var regularSaveRow: some View {
+        HStack(spacing: 12) {
+            GlassCard(corner: 16) {
+                saveCardContent
+            }
+
+            VStack(spacing: 10) {
+                smallAction("arrow.up.doc", "Backup save") { backupSave() }
+                smallAction("slider.horizontal.3", "Edit controls layout") { onEditControls() }
+            }
+        }
+        .padding(.bottom, 18)
+    }
+
+    /// Slim row + compact overflow menu so nothing overlaps on 375pt heights.
+    private var compactSaveRow: some View {
+        HStack(spacing: 10) {
+            GlassCard(corner: 12) {
+                saveCardContent
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Menu {
+                Button("Backup save") { backupSave() }
+                Button("Edit controls layout") { onEditControls() }
+            } label: {
+                Image(systemName: "ellipsis.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundColor(.white)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(
+                        Circle().fill(Color.white.opacity(0.12))
+                            .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 1))
+                    )
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("More save and controls actions")
+        }
+        .padding(.bottom, 8)
+    }
+
+    private var saveCardContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Save slot")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundColor(Color.white.opacity(0.5))
+            Text("Chapter \(max(config.chapterProgress, 1)) · \(formatPlayTime(config.playTimeSeconds)) · \(config.strawberries) ★")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: 320, alignment: .leading)
+    }
+
+    // MARK: - Bits
+
+    private func infoPill(_ text: String, fillWidth: Bool = false) -> some View {
         Text(text)
+            .font(.system(size: 12, design: .monospaced))
             .lineLimit(1)
+            .minimumScaleFactor(0.7)
             .padding(.horizontal, 10)
-            .frame(minHeight: 30)
+            .frame(minHeight: 30, alignment: .center)
+            .frame(maxWidth: fillWidth ? .infinity : nil, alignment: fillWidth ? .trailing : .center)
             .background(Capsule().fill(Color.black.opacity(0.35)))
             .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
             .foregroundColor(Color.white.opacity(0.85))
@@ -92,7 +185,10 @@ struct PlayTabView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                Text(title).font(.system(size: 13, weight: .semibold, design: .rounded))
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             .foregroundColor(.white)
             .frame(minHeight: 44)
@@ -101,8 +197,15 @@ struct PlayTabView: View {
                 Capsule().fill(Color.white.opacity(0.12))
                     .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
             )
+            .contentShape(Capsule())
         }
         .buttonStyle(PlainButtonStyle())
+    }
+
+    private var resolutionLabel: String {
+        let scale = config.resolutionScale
+        let base = 1080
+        return "\(Int((Float(base) * scale).rounded()))p"
     }
 
     private func formatPlayTime(_ seconds: Int) -> String {
@@ -113,6 +216,33 @@ struct PlayTabView: View {
     private func backupSave() {
         // Copy save file to Documents/Backups (wiring note: real save lives in
         // XamarinEssentials/AppData; hook into C# via UserDefaults command).
+    }
+}
+
+// MARK: - Previews (small/old-device test matrix)
+
+struct PlayTabView_Previews: PreviewProvider {
+    struct Wrapper: View {
+        @State private var config = LauncherConfig()
+        var body: some View {
+            PlayTabView(config: $config, onLaunch: {}, onEditControls: {})
+        }
+    }
+
+    static func sized(_ width: CGFloat, _ height: CGFloat, _ name: String) -> some View {
+        Wrapper()
+            .previewLayout(.fixed(width: width, height: height))
+            .previewDisplayName(name)
+    }
+
+    static var previews: some View {
+        Group {
+            sized(667, 375, "iPhone 8 landscape 667x375")
+            sized(568, 320, "SE 1st gen landscape 568x320")
+            sized(812, 375, "Notch landscape 812x375")
+            sized(932, 430, "Pro Max landscape 932x430")
+            sized(1194, 834, "iPad portrait 1194x834")
+        }
     }
 }
 

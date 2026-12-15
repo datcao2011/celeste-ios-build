@@ -133,17 +133,25 @@ struct LauncherView: View {
 struct SidebarView: View {
     @Binding var selected: SidebarTab
     let config: LauncherConfig
+    @Environment(\.verticalSizeClass) private var vSizeClass
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            pixelHeading("CELESTE", size: 24)
-            Text("launcher")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundColor(Color.white.opacity(0.45))
-                .padding(.bottom, 18)
+        // Compact height (short landscape): tighter rows/spacing so all four
+        // tabs + the version fit without scrolling.
+        let compactH = vSizeClass == .compact
+        VStack(alignment: .leading, spacing: compactH ? 2 : 6) {
+            pixelHeading("CELESTE", size: compactH ? 20 : 24)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            if !compactH {
+                Text("launcher")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(Color.white.opacity(0.45))
+                    .padding(.bottom, 18)
+            }
 
             ForEach(SidebarTab.allCases) { tab in
-                SidebarRow(tab: tab, isSelected: selected == tab)
+                SidebarRow(tab: tab, isSelected: selected == tab, compactHeight: compactH)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         hapticsLight()
@@ -156,11 +164,11 @@ struct SidebarView: View {
             Spacer()
 
             Text("v\(config.appVersion)  build \(config.buildNumber)")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(.system(size: compactH ? 10 : 11, weight: .medium, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.35))
-                .padding(.bottom, 8)
+                .padding(.bottom, compactH ? 4 : 8)
         }
-        .padding(20)
+        .padding(compactH ? 12 : 20)
         .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(Color.black.opacity(0.25))
     }
@@ -169,6 +177,7 @@ struct SidebarView: View {
 struct SidebarRow: View {
     let tab: SidebarTab
     let isSelected: Bool
+    var compactHeight: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -183,7 +192,7 @@ struct SidebarRow: View {
                 .minimumScaleFactor(0.7)
             Spacer()
         }
-        .frame(minHeight: 48)   // ≥44pt touch target
+        .frame(minHeight: compactHeight ? 44 : 48)   // ≥44pt touch target
         .padding(.horizontal, 12)
         .background(
             RoundedRectangle(cornerRadius: 14)
@@ -200,13 +209,15 @@ struct SidebarRow: View {
 // MARK: - Sidebar (iPhone landscape: icon-only rail, ≥44pt targets)
 struct SidebarRailView: View {
     @Binding var selected: SidebarTab
+    @Environment(\.verticalSizeClass) private var vSizeClass
 
     var body: some View {
-        VStack(spacing: 6) {
+        let compactH = vSizeClass == .compact
+        VStack(spacing: compactH ? 2 : 6) {
             Image(systemName: "mountain.2.fill")
                 .font(.system(size: 20, weight: .bold))
                 .foregroundColor(Color(red: 1.00, green: 0.52, blue: 0.63))
-                .frame(minHeight: 44)
+                .frame(minHeight: compactH ? 40 : 44)
             ForEach(SidebarTab.allCases) { tab in
                 let isSelected = selected == tab
                 Image(systemName: tab.icon)

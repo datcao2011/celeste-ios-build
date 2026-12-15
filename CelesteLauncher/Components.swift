@@ -55,6 +55,9 @@ struct FlashButton: View {
 struct GlowButton: View {
     let title: String
     var color: Color = .pink
+    /// Compact variant for short landscape screens (~52pt tall, still a
+    /// ≥44pt touch target).
+    var compact: Bool = false
     var action: () -> Void = {}
     @State private var pressed = false
 
@@ -66,9 +69,11 @@ struct GlowButton: View {
             action()
         } label: {
             Text(title)
-                .font(.system(size: 22, weight: .black, design: .rounded))
+                .font(.system(size: compact ? 18 : 22, weight: .black, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .foregroundColor(.white)
-                .frame(minWidth: 260, minHeight: 64)
+                .frame(minWidth: compact ? 200 : 260, minHeight: compact ? 52 : 64)
                 .background(
                     RoundedRectangle(cornerRadius: 20)
                         .fill(color.opacity(pressed ? 1.0 : 0.85))

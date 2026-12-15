@@ -91,6 +91,8 @@ struct OverlayEditorView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 pixelHeading("Edit overlay", size: 17)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer()
                 Chip(title: "Snap", isOn: snapToGrid) { snapToGrid.toggle() }
                 Chip(title: "Reset", isOn: false) { confirmReset = true }
@@ -361,6 +363,8 @@ struct OverlayEditorView: View {
         Text("\(text) · \(selected.label)")
             .font(.system(size: 11, design: .monospaced))
             .foregroundColor(.white.opacity(0.6))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
     }
 
     // MARK: - Actions (draft semantics: nothing persists until Save)

@@ -174,6 +174,8 @@ struct SettingsTabView: View {
         Text(text)
             .font(.system(size: 14, weight: .semibold, design: .rounded))
             .foregroundColor(.white.opacity(0.85))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
     }
 
     private func backupSave() { /* hook: copy save file — see wiring notes */ }
@@ -211,6 +213,8 @@ struct SliderRow: View {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer()
                 Text("\(Int((value / (range.upperBound - range.lowerBound == 0 ? 1 : range.upperBound)) * 100))%")
                     .font(.system(size: 12, design: .monospaced))
