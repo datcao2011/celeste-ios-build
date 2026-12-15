@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text;
 using CoreAnimation;
 using CoreGraphics;
 using Foundation;
@@ -118,13 +119,115 @@ namespace celestemeow
         {
             try
             {
-                NSData data = NSJsonSerialization.Serialize(cfg);
+                string json = JsonEncode(cfg);
+                NSData data = NSData.FromString(json, NSStringEncoding.UTF8);
                 NSUserDefaults.StandardUserDefaults.SetValueForKey(data, new NSString(DefaultsKey));
             }
             catch (Exception ex)
             {
                 Console.WriteLine("[LauncherUI] config save failed: " + ex.Message);
             }
+        }
+
+        // Minimal JSON writer — the Xamarin.iOS NSJsonSerialization binding here
+        // has no Serialize(NSObject) overload, and every consumer of the
+        // "CelesteLauncherConfig" blob parses it as JSON (Swift JSONDecoder,
+        // LauncherSettings.cs, native NSJSONSerialization).
+        private static string JsonEncode(NSObject v)
+        {
+            NSNumber n = v as NSNumber;
+            if (n != null)
+            {
+                string t = n.ObjCType;
+                if (t == "c" || t == "B")
+                {
+                    return n.BoolValue ? "true" : "false";
+                }
+                return n.StringValue;
+            }
+            NSString s = v as NSString;
+            if (s != null)
+            {
+                return JsonString(s.ToString());
+            }
+            NSDictionary dict = v as NSDictionary;
+            if (dict != null)
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append('{');
+                bool first = true;
+                foreach (NSObject k in dict.Keys)
+                {
+                    if (!first)
+                    {
+                        sb.Append(',');
+                    }
+                    first = false;
+                    sb.Append(JsonString(k.ToString()));
+                    sb.Append(':');
+                    sb.Append(JsonEncode(dict[k]));
+                }
+                sb.Append('}');
+                return sb.ToString();
+            }
+            NSArray arr = v as NSArray;
+            if (arr != null)
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append('[');
+                bool first = true;
+                foreach (NSObject item in arr)
+                {
+                    if (!first)
+                    {
+                        sb.Append(',');
+                    }
+                    first = false;
+                    sb.Append(JsonEncode(item));
+                }
+                sb.Append(']');
+                return sb.ToString();
+            }
+            return "null";
+        }
+
+        private static string JsonString(string s)
+        {
+            StringBuilder sb = new StringBuilder(s.Length + 2);
+            sb.Append('"');
+            foreach (char c in s)
+            {
+                if (c == '"')
+                {
+                    sb.Append("\\\"");
+                }
+                else if (c == '\\')
+                {
+                    sb.Append("\\\\");
+                }
+                else if (c == '\n')
+                {
+                    sb.Append("\\n");
+                }
+                else if (c == '\r')
+                {
+                    sb.Append("\\r");
+                }
+                else if (c == '\t')
+                {
+                    sb.Append("\\t");
+                }
+                else if (c < 0x20)
+                {
+                    sb.Append(string.Format("\\u{0:x4}", (int)c));
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            sb.Append('"');
+            return sb.ToString();
         }
 
         internal static bool GetBool(NSDictionary cfg, string key, bool def)
