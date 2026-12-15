@@ -179,6 +179,7 @@
         <Compile Include="Main.cs" />
         <Compile Include="LauncherSettings.cs" />
         <Compile Include="LauncherUI.cs" />
+        <Compile Include="LauncherOverlayEditor.cs" />
     </ItemGroup>
     <Import Project="$(MSBuildExtensionsPath)\Xamarin\iOS\Xamarin.iOS.CSharp.targets" />
    <!-- <Target Name="IncludeAllFilesInTargetDir" AfterTargets="Build">

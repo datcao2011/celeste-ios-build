@@ -562,8 +562,11 @@ namespace celestemeow
             label.Frame = new CGRect(16, y + 8, 150, 30);
             scroll.AddSubview(label);
 
-            UISegmentedControl seg = new UISegmentedControl(new object[] { "Default", "Left-hand", "Compact" });
+            UISegmentedControl seg = new UISegmentedControl(new object[] { "Default", "Left-hand", "Compact", "Custom" });
             seg.Frame = new CGRect(180, y + 4, 300, 34);
+            string preset = LauncherUI.GetString(_cfg, "layoutPreset", "Default");
+            seg.SelectedSegment = preset == "Left-handed" ? 1 :
+                (preset == "Compact" ? 2 : (preset == "Custom" ? 3 : 0));
             seg.ValueChanged += (s, e) =>
             {
                 LauncherUI.Haptic();
@@ -571,11 +574,40 @@ namespace celestemeow
             };
             scroll.AddSubview(seg);
             y += 48;
+
+            UIButton edit = MakeButton("EDIT OVERLAY");
+            edit.Frame = new CGRect(16, y, 464, 44);
+            edit.BackgroundColor = UIColor.FromRGBA(0.37f, 0.92f, 0.83f, 0.9f);
+            edit.SetTitleColor(UIColor.Black, UIControlState.Normal);
+            edit.TouchUpInside += (s, e) =>
+            {
+                OverlayEditorLauncher.Present(_cfg, RefreshControls);
+            };
+            scroll.AddSubview(edit);
+            y += 56;
         }
 
         private void ApplyPreset(int index)
         {
-            if (index == 2) // Compact
+            if (index == 3) // Custom: last layout saved from the overlay editor
+            {
+                NSDictionary presets = _cfg[new NSString("customPresets")] as NSDictionary;
+                NSDictionary custom = presets != null ? presets[new NSString("Custom")] as NSDictionary : null;
+                if (custom != null)
+                {
+                    string[] keys = { "positions", "elementSizes", "elementOpacity", "elementEnabled", "overlayScale" };
+                    foreach (string k in keys)
+                    {
+                        NSObject v = custom[new NSString(k)];
+                        if (v != null)
+                        {
+                            _cfg[new NSString(k)] = v;
+                        }
+                    }
+                }
+                LauncherUI.SetStr(_cfg, "layoutPreset", "Custom");
+            }
+            else if (index == 2) // Compact
             {
                 LauncherUI.SetNum(_cfg, "overlayScale", 0.8);
                 LauncherUI.SetStr(_cfg, "layoutPreset", "Compact");
@@ -592,7 +624,7 @@ namespace celestemeow
             }
             else // Default
             {
-                string[] keys = { "positions", "elementSizes", "elementOpacity" };
+                string[] keys = { "positions", "elementSizes", "elementOpacity", "elementEnabled" };
                 foreach (string k in keys)
                 {
                     _cfg.Remove(new NSString(k));

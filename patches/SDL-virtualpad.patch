@@ -1,8 +1,8 @@
 diff --git a/src/video/uikit/SDL_uikitmetalview.m b/src/video/uikit/SDL_uikitmetalview.m
-index 3dc93b2..69b658f 100644
+index 3dc93b2..ffb0a0f 100644
 --- a/src/video/uikit/SDL_uikitmetalview.m
 +++ b/src/video/uikit/SDL_uikitmetalview.m
-@@ -35,7 +35,655 @@
+@@ -35,7 +35,657 @@
  
  #import "SDL_uikitwindow.h"
  #import "SDL_uikitmetalview.h"
@@ -46,9 +46,7 @@ index 3dc93b2..69b658f 100644
 +                       (1 << SDL_CONTROLLER_BUTTON_X) |
 +                       (1 << SDL_CONTROLLER_BUTTON_Y) |
 +                       (1 << SDL_CONTROLLER_BUTTON_BACK) |
-+                       (1 << SDL_CONTROLLER_BUTTON_START) |
-+                       (1 << SDL_CONTROLLER_BUTTON_LEFTSHOULDER) |
-+                       (1 << SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
++                       (1 << SDL_CONTROLLER_BUTTON_START);
 +    desc.name = "Celeste Virtual Pad";
 +
 +    device_index = SDL_JoystickAttachVirtualEx(&desc);
@@ -262,7 +260,10 @@ index 3dc93b2..69b658f 100644
 +    _flash.alpha = 0.0f;
 +    if (vpad_joystick) {
 +        if (_gamepadAxis >= 0) {
-+            SDL_JoystickSetVirtualAxis(vpad_joystick, _gamepadAxis, 0);
++            /* Trigger axes rest at AXIS_MIN; releasing to 0 reads as ~50%
++             * pull and latches Grab permanently (rest value is -32768). */
++            Sint16 rest = (_gamepadAxis >= 2) ? SDL_JOYSTICK_AXIS_MIN : 0;
++            SDL_JoystickSetVirtualAxis(vpad_joystick, _gamepadAxis, rest);
 +        }
 +        if (_gamepadButton >= 0) {
 +            SDL_JoystickSetVirtualButton(vpad_joystick, _gamepadButton, 0);
@@ -448,18 +449,19 @@ index 3dc93b2..69b658f 100644
 +        _btnX.gamepadButton = 2;
 +        _btnY = [VPadOverlay buttonWithText:@"Y" scancode:SDL_SCANCODE_C color:[UIColor colorWithRed:0.85f green:0.70f blue:0.15f alpha:1.0f]];
 +        _btnY.gamepadButton = 3;
-+        /* Grab = LeftTrigger/RightTrigger/LeftShoulder/RightShoulder in the
-+         * port's Settings defaults; Journal is ALSO bound to LeftTrigger, so
-+         * the overlay uses the shoulder BUTTONS (never the trigger axes) to
-+         * avoid hiding the pause/HUD layer (MenuJournal.Check suppresses it). */
++        /* Virtual-joystick indices follow the SET-BIT ORDER of the masks
++         * above, NOT the SDL_GameControllerButton enum: buttons A,B,X,Y,
++         * BACK,START -> 0..5; axes LX,LY,TRIGGERLEFT,TRIGGERRIGHT -> 0..3.
++         * LT/RT therefore drive trigger AXES 2/3 (Grab = L/R Trigger in the
++         * port's Settings defaults). */
 +        _btnLT = [VPadOverlay buttonWithText:@"LT" scancode:SDL_SCANCODE_Z color:[UIColor darkGrayColor]];
-+        _btnLT.gamepadButton = SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
++        _btnLT.gamepadAxis = 2;
 +        _btnRT = [VPadOverlay buttonWithText:@"RT" scancode:SDL_SCANCODE_Z color:[UIColor darkGrayColor]];
-+        _btnRT.gamepadButton = SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
++        _btnRT.gamepadAxis = 3;
 +        _btnMenu = [VPadOverlay buttonWithText:@"MENU" scancode:SDL_SCANCODE_ESCAPE color:[UIColor darkGrayColor]];
-+        _btnMenu.gamepadButton = SDL_CONTROLLER_BUTTON_START;
++        _btnMenu.gamepadButton = 5;  /* START (Pause) */
 +        _btnStart = [VPadOverlay buttonWithText:@"ENTER" scancode:SDL_SCANCODE_RETURN color:[UIColor darkGrayColor]];
-+        _btnStart.gamepadButton = SDL_CONTROLLER_BUTTON_A;
++        _btnStart.gamepadButton = 0; /* A (Confirm/Jump) */
 +        for (VPadButton *button in [NSArray arrayWithObjects:_btnA, _btnB, _btnX, _btnY, _btnLT, _btnRT, _btnMenu, _btnStart, nil]) {
 +            [self addSubview:button];
 +        }
@@ -658,7 +660,7 @@ index 3dc93b2..69b658f 100644
  
  @implementation SDL_uikitmetalview
  
-@@ -52,11 +700,57 @@ - (instancetype)initWithFrame:(CGRect)frame
+@@ -52,11 +702,57 @@ - (instancetype)initWithFrame:(CGRect)frame
          self.tag = SDL_METALVIEW_TAG;
          self.layer.contentsScale = scale;
          [self updateDrawableSize];
