@@ -118,7 +118,7 @@ namespace celestemeow
         {
             try
             {
-                NSData data = NSJsonSerialization.Serialize(cfg, (NSJsonWritingOptions)0);
+                NSData data = NSJsonSerialization.Serialize(cfg);
                 NSUserDefaults.StandardUserDefaults.SetValueForKey(data, new NSString(DefaultsKey));
             }
             catch (Exception ex)
