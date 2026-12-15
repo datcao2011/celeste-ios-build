@@ -1,6 +1,8 @@
 name: Build iOS IPA
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       use_prebuilt_nativelibs:
@@ -26,6 +28,11 @@ jobs:
     name: Build Celeste iOS IPA
     runs-on: macos-26-intel
     timeout-minutes: 90
+    # Effective flags (as actually used by build.sh), consumed by the
+    # publish-prerelease job for the release notes.
+    outputs:
+      use_prebuilt_nativelibs: ${{ steps.flags.outputs.prebuilt }}
+      enable_virtual_gamecontroller: ${{ steps.flags.outputs.vpad }}
 
     env:
       # Required secrets:
@@ -37,8 +44,12 @@ jobs:
       # These are proprietary files and must NOT be committed to the repository.
       CELESTE_GAME_ZIP_URL: ${{ secrets.CELESTE_GAME_ZIP_URL }}
       FMOD_LIBS_ZIP_URL: ${{ secrets.FMOD_LIBS_ZIP_URL }}
-      USE_PREBUILT_NATIVELIBS: ${{ inputs.use_prebuilt_nativelibs && '1' || '0' }}
-      ENABLE_VIRTUAL_GAMECONTROLLER: ${{ inputs.enable_virtual_gamecontroller && 'y' || 'n' }}
+      # Push builds use the same defaults as workflow_dispatch (prebuilt libs
+      # + virtual pad); a manual dispatch can still override both inputs.
+      # NOTE: without this, push events have empty `inputs`, which would
+      # silently flip every push build to "compile native libs from source".
+      USE_PREBUILT_NATIVELIBS: ${{ (github.event_name == 'push' || inputs.use_prebuilt_nativelibs) && '1' || '0' }}
+      ENABLE_VIRTUAL_GAMECONTROLLER: ${{ (github.event_name == 'push' || inputs.enable_virtual_gamecontroller) && 'y' || 'n' }}
 
     steps:
       - name: Checkout
@@ -517,6 +528,14 @@ jobs:
           echo "build.sh exit code: $rc"
           exit "$rc"
 
+      - name: Record effective build flags
+        id: flags
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "prebuilt=${USE_PREBUILT_NATIVELIBS:-1}" >> "$GITHUB_OUTPUT"
+          echo "vpad=${ENABLE_VIRTUAL_GAMECONTROLLER:-n}" >> "$GITHUB_OUTPUT"
+
       - name: Collect build outputs
         id: collect
         shell: bash
@@ -571,3 +590,135 @@ jobs:
             *.log
           if-no-files-found: ignore
           retention-days: 7
+
+  # Publishes the built IPA as a rolling EXPERIMENTAL pre-release. Runs only
+  # when build-ipa fully succeeded (skipped on failure/cancel). Exactly one
+  # nightly-* pre-release stays alive: the new one is created and its asset
+  # uploaded FIRST; previous nightly releases+tags are deleted only after
+  # that succeeds.
+  publish-prerelease:
+    name: Publish experimental pre-release
+    needs: build-ipa
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      # Nothing here uses brew, but keep package tooling quiet/non-interactive
+      # so no step can ever hang on a prompt or an auto-update.
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      NONINTERACTIVE: "1"
+
+    steps:
+      - name: Download built IPA (backup artifact)
+        uses: actions/download-artifact@v4
+        with:
+          name: celestemeow-ios-ipa
+          path: ipa
+
+      - name: Prepare IPA, checksum and release notes
+        id: prep
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Locate the built IPA (the same artifact the upload-artifact backup
+          # step produced). Fail clearly if it is missing.
+          IPA_SRC="$(find ipa -type f -name '*.ipa' -print -quit)"
+          if [ -z "$IPA_SRC" ] || [ ! -f "$IPA_SRC" ]; then
+            echo "::error title=IPA missing::No .ipa found inside the celestemeow-ios-ipa artifact."
+            ls -laR ipa || true
+            exit 1
+          fi
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="nightly-${SHORT_SHA}"
+          IPA_NAME="Celeste-iOS-${SHORT_SHA}.ipa"
+
+          mkdir -p release
+          cp "$IPA_SRC" "release/${IPA_NAME}"
+          IPA="release/${IPA_NAME}"
+
+          SIZE_BYTES="$(stat -c%s "$IPA")"
+          SIZE_MB="$(awk "BEGIN { printf \"%.1f\", ${SIZE_BYTES}/1048576 }")"
+          SHA256="$(sha256sum "$IPA" | cut -d' ' -f1)"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          COMMIT_MSG="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq '.commit.message' | head -n 1 || true)"
+
+          # GitHub hard limit: 2 GiB per release asset (~883 MB today, so
+          # this only trips if the bundle balloons).
+          if [ "${SIZE_BYTES}" -ge 2147483648 ]; then
+            echo "::error title=IPA exceeds GitHub release asset limit::${IPA_NAME} is ${SIZE_MB} MB; the per-asset limit is 2048 MiB."
+            exit 1
+          fi
+
+          cat > release/notes.md <<NOTES
+          # Experimental build ${SHORT_SHA}
+
+          > ⚠️ **EXPERIMENTAL BUILD.** Unofficial, untested port of Celeste for iOS. It may crash, glitch or corrupt saves. Use at your own risk. Back up your save first. No support or warranty.
+
+          **Commit:** [\`${GITHUB_SHA}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) — ${COMMIT_MSG}
+          **Built:** ${BUILD_DATE}
+
+          **Build flags:** \`use_prebuilt_nativelibs=${{ needs.build-ipa.outputs.use_prebuilt_nativelibs }}\` · \`enable_virtual_gamecontroller=${{ needs.build-ipa.outputs.enable_virtual_gamecontroller }}\`
+
+          **Asset:** \`${IPA_NAME}\` — ${SIZE_MB} MB · SHA-256: \`${SHA256}\`
+
+          The Celeste game itself is bundled inside the IPA, which is why the file is large. GitHub's per-asset release limit is 2 GiB; this build is below it.
+
+          ## Install
+
+          Sideload the IPA with AltStore, Sideloadly, TrollStore or a similar tool. You must own a legal copy of Celeste — no game assets are distributed by the repo owner; the build pipeline injects your own privately supplied game files.
+          NOTES
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ipa=${IPA}" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Create pre-release and upload IPA
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.prep.outputs.tag }}"
+
+          # Idempotent re-run: if this exact tag already exists, replace it.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists (re-run); deleting and recreating."
+            gh release delete "$TAG" --cleanup-tag --yes
+          fi
+
+          # Create the NEW release first. Previous nightly releases are only
+          # removed in the next step, so a failed upload never loses the
+          # last good build. --prerelease keeps it out of "Latest".
+          gh release create "$TAG" \
+            "${{ steps.prep.outputs.ipa }}#${{ steps.prep.outputs.ipa_name }}" \
+            --target "$GITHUB_SHA" \
+            --title "Experimental build ${GITHUB_SHA::7}" \
+            --prerelease \
+            --notes-file release/notes.md
+
+      - name: Delete previous nightly pre-releases
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.prep.outputs.tag }}"
+
+          OLD_TAGS="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].tag_name' \
+            | grep -E '^nightly-' | grep -vxF "$TAG" || true)"
+          if [ -z "$OLD_TAGS" ]; then
+            echo "No previous nightly pre-releases to delete."
+            exit 0
+          fi
+
+          while IFS= read -r old; do
+            [ -n "$old" ] || continue
+            echo "Deleting old pre-release: ${old}"
+            gh release delete "$old" --cleanup-tag --yes
+          done <<< "$OLD_TAGS"
