@@ -2,6 +2,19 @@
 //  OverlayEditorView.swift
 //  Full-screen landscape editor over a game-preview (key art) background.
 //
+//  Layout contract (touch-first):
+//  - Background Color ignores the safe area; ALL content (header, canvas,
+//    controls) stays INSIDE it, so nothing lands under the status bar /
+//    Dynamic Island or the home indicator.
+//  - Header is the top-most layer (.zIndex(10)): row 1 = title + [Snap]
+//    [Reset] [Cancel] [Save], row 2 = element chips in a horizontal
+//    ScrollView. No gesture is ever attached above it.
+//  - Drag/Magnify gestures live ONLY on the element ghosts inside the
+//    canvas — never on the root ZStack — so they cannot block the header
+//    or the bottom controls.
+//  - Controls have .layoutPriority(1): on small screens the canvas shrinks
+//    first and the Size/Opacity/Visible controls are never clipped.
+//
 //  - Draggable elements: stick, ABXY (moves as a group), LT, RT, MENU, ENTER.
 //  - Tap selects (glow + light haptic); drag moves with NO jump (translation-
 //    based, finger offset preserved); pinch on the selected element or the
@@ -9,10 +22,13 @@
 //  - Snap-to-grid (1/20 of the safe rect) draws faint grid lines while on.
 //  - Center alignment guides vs other elements / safe-area center; red tint
 //    when the selected element overlaps another.
-//  - Top bar: [Snap] [Reset] [Cancel] [Save]. Reset restores the Default
-//    preset (confirm). Cancel discards (confirm only when dirty). Save
-//    commits into LauncherConfig (layoutPreset = "Custom" + reserved
-//    "Custom" snapshot) and dismisses.
+//  - Self-styled previews (ABXY cluster, LT/RT/MENU/ENTER FlashButtons)
+//    draw their own stroke: the ghost outline appears only when selected /
+//    overlapping / hidden, so no element ever renders a doubled outline or
+//    an extra background layer behind it.
+//  - Top bar actions: Reset restores the Default preset (confirm). Cancel
+//    discards (confirm only when dirty). Save commits into LauncherConfig
+//    (layoutPreset = "Custom" + reserved "Custom" snapshot) and dismisses.
 //  - Draft semantics: edits touch the config binding live but nothing is
 //    persisted until Save; Cancel restores the snapshot taken on appear.
 //  - Positions are NORMALIZED to the safe-area rect (0..1, element CENTER),
@@ -39,16 +55,18 @@ struct OverlayEditorView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black.ignoresSafeArea()   // background only — content stays inside the safe area
 
             VStack(spacing: 0) {
-                toolbar
+                header
+                    .zIndex(10)          // top-most: canvas/overlays never cover the bar
                 editorCanvas
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                     .overlay(RoundedRectangle(cornerRadius: 18)
                         .stroke(Color.white.opacity(0.15), lineWidth: 1))
                     .padding(.horizontal, 16)
                 controls
+                    .layoutPriority(1)   // canvas shrinks first; sliders never clipped
             }
         }
         .onAppear { original = config }
@@ -64,19 +82,34 @@ struct OverlayEditorView: View {
         }
     }
 
-    // MARK: - Toolbar ([Snap] [Reset] [Cancel] [Save])
+    // MARK: - Header (two rows, no overlapping layers)
 
-    private var toolbar: some View {
-        HStack(spacing: 8) {
-            pixelHeading("Edit overlay", size: 17)
-            Spacer()
-            Chip(title: "Snap", isOn: snapToGrid) { snapToGrid.toggle() }
-            Chip(title: "Reset", isOn: false) { confirmReset = true }
-            Chip(title: "Cancel", isOn: false) { cancelEdit() }
-            Chip(title: "Save", isOn: true) { save() }
+    /// Row 1: title + action buttons. Row 2: element chips (horizontal
+    /// scroll). Both rows sit inside the safe area; buttons are plain
+    /// Buttons via Chip (≥44pt tall, contentShape Rectangle).
+    private var header: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                pixelHeading("Edit overlay", size: 17)
+                Spacer()
+                Chip(title: "Snap", isOn: snapToGrid) { snapToGrid.toggle() }
+                Chip(title: "Reset", isOn: false) { confirmReset = true }
+                Chip(title: "Cancel", isOn: false) { cancelEdit() }
+                Chip(title: "Save", isOn: true) { save() }
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(OverlayElement.allCases) { element in
+                        Chip(title: element.label, isOn: selected == element) { select(element) }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .frame(minHeight: 48)
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 52)
     }
 
     // MARK: - Editor canvas (safe-area rect = live preview rect)
@@ -142,18 +175,39 @@ struct OverlayEditorView: View {
         .frame(width: frame.width, height: frame.height)
         .opacity(Double(OverlayGeometry.effectiveOpacity(of: element, config: config)) * (isHidden ? 0.18 : 1.0))
         .background(
+            // Overlap tint only — never a permanent second layer behind previews.
             RoundedRectangle(cornerRadius: 12)
                 .fill(isOverlapping ? overlapColor.opacity(0.20) : Color.clear)
                 .padding(-6)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(outlineColor(selected: isSelected, hidden: isHidden, overlapping: isOverlapping, accent: element.accent),
-                        style: StrokeStyle(lineWidth: isSelected ? 2 : 1.5, dash: isSelected ? [] : [6, 4]))
-                .padding(-6)
+            // One stroke only: self-styled previews (ABXY, FlashButtons) carry
+            // their own stroke, so the ghost outline shows up just when it
+            // carries meaning (selected / overlapping / hidden).
+            Group {
+                if showsGhostOutline(element, isSelected: isSelected,
+                                     isOverlapping: isOverlapping, isHidden: isHidden) {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(outlineColor(selected: isSelected, hidden: isHidden,
+                                             overlapping: isOverlapping, accent: element.accent),
+                                style: StrokeStyle(lineWidth: isSelected ? 2 : 1.5,
+                                                   dash: isSelected ? [] : [6, 4]))
+                        .padding(-6)
+                }
+            }
         )
         .shadow(color: (isSelected && !isOverlapping) ? element.accent.opacity(0.8) : .clear,
                 radius: 12, x: 0, y: 0)
+    }
+
+    /// The stick preview is a bare circle and always keeps its dashed
+    /// bounding box; ABXY / LT / RT / MENU / ENTER previews draw their own
+    /// stroke, so they only get the ghost outline when selected,
+    /// overlapping, or hidden.
+    private func showsGhostOutline(_ element: OverlayElement, isSelected: Bool,
+                                   isOverlapping: Bool, isHidden: Bool) -> Bool {
+        if element == .stick { return true }
+        return isSelected || isOverlapping || isHidden
     }
 
     private func outlineColor(selected: Bool, hidden: Bool, overlapping: Bool, accent: Color) -> Color {
@@ -165,20 +219,21 @@ struct OverlayEditorView: View {
 
     private func abxyCluster(d: CGFloat) -> some View {
         let o = (d + CGFloat(config.buttonGap) * config.overlayScale) / 2
+        // No group frame/background: the four buttons ARE the cluster.
         return ZStack {
             FlashButton(title: "Y").offset(y: -o)
             FlashButton(title: "A").offset(y: o)
             FlashButton(title: "X").offset(x: -o)
             FlashButton(title: "B").offset(x: o)
         }
-        .frame(width: d, height: d)
     }
 
     // MARK: - Gestures
 
     private func dragGesture(_ element: OverlayElement, safeSize: CGSize) -> some Gesture {
         // Translation-based: the element keeps its finger offset — no jump
-        // when the drag starts away from the element center.
+        // when the drag starts away from the element center. Attached ONLY
+        // to the element ghost, never to the root view.
         DragGesture(minimumDistance: 4)
             .onChanged { value in
                 if selected != element { selected = element }
@@ -268,45 +323,38 @@ struct OverlayEditorView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: - Controls (element chips + per-element sliders + visible)
+    // MARK: - Controls (per-element sliders + visible; chips live in the header)
 
     private var controls: some View {
-        VStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(OverlayElement.allCases) { element in
-                        Chip(title: element.label, isOn: selected == element) { select(element) }
-                    }
-                }
-                .padding(.horizontal, 16)
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
+                sliderLabel("Size")
+                Slider(value: Binding(
+                    get: { Double(config.elementSizes[selected.rawValue] ?? 1.0) },
+                    set: { config.elementSizes[selected.rawValue] = Float($0) }
+                ), in: 0.4...2.0).tint(.white)
             }
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 0) {
-                    sliderLabel("Size")
-                    Slider(value: Binding(
-                        get: { Double(config.elementSizes[selected.rawValue] ?? 1.0) },
-                        set: { config.elementSizes[selected.rawValue] = Float($0) }
-                    ), in: 0.4...2.0).tint(.white)
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    sliderLabel("Opacity")
-                    Slider(value: Binding(
-                        get: { Double(OverlayGeometry.effectiveOpacity(of: selected, config: config)) },
-                        set: { config.elementOpacity[selected.rawValue] = Float($0) }
-                    ), in: 0.1...1.0).tint(.white)
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    sliderLabel("Element")
-                    Chip(title: OverlayGeometry.isEnabled(of: selected, config: config) ? "Visible" : "Hidden",
-                         isOn: OverlayGeometry.isEnabled(of: selected, config: config)) {
-                        let key = selected.rawValue
-                        config.elementEnabled[key] = !(config.elementEnabled[key] ?? true)
-                    }
+            VStack(alignment: .leading, spacing: 0) {
+                sliderLabel("Opacity")
+                Slider(value: Binding(
+                    get: { Double(OverlayGeometry.effectiveOpacity(of: selected, config: config)) },
+                    set: { config.elementOpacity[selected.rawValue] = Float($0) }
+                ), in: 0.1...1.0).tint(.white)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                sliderLabel("Element")
+                Chip(title: OverlayGeometry.isEnabled(of: selected, config: config) ? "Visible" : "Hidden",
+                     isOn: OverlayGeometry.isEnabled(of: selected, config: config)) {
+                    let key = selected.rawValue
+                    config.elementEnabled[key] = !(config.elementEnabled[key] ?? true)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 10)
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        // The layout already excludes the safe-area (home indicator) inset;
+        // +8pt keeps the sliders clear of it even if a container re-adds it.
+        .padding(.bottom, 8)
     }
 
     private func sliderLabel(_ text: String) -> some View {

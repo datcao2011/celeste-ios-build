@@ -90,11 +90,15 @@ struct GlowButton: View {
 }
 
 // MARK: - Pill toggle / segmented style chip
+//
+// Pressed state comes from the ButtonStyle (configuration.isPressed) — a
+// simultaneous DragGesture(minimumDistance: 0) here used to take over the
+// touch sequence on touch-down and cancel the Button's tap recognition,
+// which made chips (Snap/Reset/Cancel/Save…) unreliable to tap.
 struct Chip: View {
     let title: String
     var isOn: Bool
     var action: () -> Void
-    @State private var pressed = false
 
     var body: some View {
         Button {
@@ -102,23 +106,28 @@ struct Chip: View {
             action()
         } label: {
             Text(title)
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .foregroundColor(isOn ? Color.black : Color.white.opacity(0.8))
-                .frame(minHeight: 40)
-                .padding(.horizontal, 12)
-                .background(
-                    Capsule()
-                        .fill(isOn ? Color.white : Color.white.opacity(0.12))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
-                        .shadow(color: isOn ? Color.white.opacity(0.4) : .clear, radius: 8, x: 0, y: 0)
-                        .scaleEffect(pressed ? 0.96 : 1.0)
-                )
         }
-        .buttonStyle(PlainButtonStyle())
-        .contentShape(Capsule())
-        .simultaneousGesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in pressed = true }
-            .onEnded { _ in pressed = false })
+        .buttonStyle(ChipButtonStyle(isOn: isOn))
+    }
+}
+
+struct ChipButtonStyle: ButtonStyle {
+    var isOn: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .semibold, design: .rounded))
+            .foregroundColor(isOn ? Color.black : Color.white.opacity(0.8))
+            .frame(minHeight: 44)   // ≥44pt touch target
+            .padding(.horizontal, 12)
+            .background(
+                Capsule()
+                    .fill(isOn ? Color.white : Color.white.opacity(0.12))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                    .shadow(color: isOn ? Color.white.opacity(0.4) : .clear, radius: 8, x: 0, y: 0)
+                    .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            )
+            .contentShape(Rectangle())
     }
 }
 

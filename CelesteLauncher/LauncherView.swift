@@ -179,6 +179,8 @@ struct SidebarRow: View {
             Text(tab.title)
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                 .foregroundColor(isSelected ? .white : Color.white.opacity(0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Spacer()
         }
         .frame(minHeight: 48)   // ≥44pt touch target
