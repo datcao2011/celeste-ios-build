@@ -10,6 +10,7 @@
 //      element CENTER (elements can never end up under notch / home bar).
 //    - effectiveSize = baseSize * config.overlayScale * (elementSizes[e] ?? 1)
 //    - effectiveOpacity = (elementOpacity[e] ?? config.overlayOpacity)
+//    - isEnabled = (elementEnabled[e] ?? true)
 //    - Snap-to-grid = 1/20 of the safe area rect.
 //
 
@@ -90,6 +91,11 @@ enum OverlayGeometry {
 
     static func effectiveOpacity(of element: OverlayElement, config: LauncherConfig) -> Float {
         config.elementOpacity[element.rawValue] ?? config.overlayOpacity
+    }
+
+    /// ENABLED RULE — elementEnabled[element] ?? true (false = hidden element).
+    static func isEnabled(of element: OverlayElement, config: LauncherConfig) -> Bool {
+        config.elementEnabled[element.rawValue] ?? true
     }
 
     static func position(of element: OverlayElement, config: LauncherConfig) -> Vec2 {

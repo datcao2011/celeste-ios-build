@@ -1,8 +1,8 @@
 diff --git a/src/video/uikit/SDL_uikitmetalview.m b/src/video/uikit/SDL_uikitmetalview.m
-index 3dc93b2..3a9166f 100644
+index 3dc93b2..370c443 100644
 --- a/src/video/uikit/SDL_uikitmetalview.m
 +++ b/src/video/uikit/SDL_uikitmetalview.m
-@@ -35,7 +35,622 @@
+@@ -35,7 +35,649 @@
  
  #import "SDL_uikitwindow.h"
  #import "SDL_uikitmetalview.h"
@@ -114,6 +114,14 @@ index 3dc93b2..3a9166f 100644
 +{
 +    float v = [cfg[dictKey][element] floatValue];
 +    return (v > 0.0f) ? v : def;
++}
++
++/* ENABLED RULE — elementEnabled[element] ?? true (false = element hidden and
++ * non-interactive). Must stay in sync with OverlayGeometry.isEnabled. */
++static BOOL VPadCfgElementBool(NSDictionary *cfg, NSString *dictKey, NSString *element, BOOL def)
++{
++    id v = cfg[dictKey][element];
++    return [v isKindOfClass:[NSNumber class]] ? [v boolValue] : def;
 +}
 +
 +/* DEFAULT POSITIONS — must stay in sync with OverlayGeometry.defaultPosition. */
@@ -509,6 +517,9 @@ index 3dc93b2..3a9166f 100644
 +
 +- (BOOL)pointInStickZone:(CGPoint)point
 +{
++    if (!VPadCfgElementBool(_config, @"elementEnabled", VPadElementStick, YES)) {
++        return NO; /* stick disabled in the editor: no floating zone either */
++    }
 +    CGRect safe = [self safeAreaRect];
 +    return point.x <= safe.origin.x + safe.size.width * 0.45f &&
 +           point.y >= safe.origin.y + safe.size.height * 0.45f;
@@ -575,8 +586,16 @@ index 3dc93b2..3a9166f 100644
 +    CGFloat W = self.bounds.size.width;
 +    CGFloat H = self.bounds.size.height;
 +
++    /* Per-element enabled flag (launcher editor): elementEnabled[e] ?? YES. */
++    BOOL stickEnabled = VPadCfgElementBool(cfg, @"elementEnabled", VPadElementStick, YES);
++    BOOL abxyEnabled = VPadCfgElementBool(cfg, @"elementEnabled", VPadElementAbxy, YES);
++    BOOL ltEnabled = VPadCfgElementBool(cfg, @"elementEnabled", VPadElementLT, YES);
++    BOOL rtEnabled = VPadCfgElementBool(cfg, @"elementEnabled", VPadElementRT, YES);
++    BOOL menuEnabled = VPadCfgElementBool(cfg, @"elementEnabled", VPadElementMenu, YES);
++    BOOL enterEnabled = VPadCfgElementBool(cfg, @"elementEnabled", VPadElementEnter, YES);
++
 +    BOOL showStick = VPadCfgBool(cfg, @"stickFixed", YES);
-+    _stick.hidden = !showStick;
++    _stick.hidden = !showStick || !stickEnabled;
 +    _stick.frame = VPadFrameForElement(cfg, VPadElementStick, safe);
 +
 +    /* ABXY diamond (A bottom, B right, X left, Y top) inside its cluster rect. */
@@ -592,11 +611,19 @@ index 3dc93b2..3a9166f 100644
 +    _btnY.frame = CGRectMake(cx - d * 0.5f, cy - o - d * 0.5f, d, d);
 +    _btnX.frame = CGRectMake(cx - o - d * 0.5f, cy - d * 0.5f, d, d);
 +    _btnB.frame = CGRectMake(cx + o - d * 0.5f, cy - d * 0.5f, d, d);
++    _btnA.hidden = !abxyEnabled;
++    _btnY.hidden = !abxyEnabled;
++    _btnX.hidden = !abxyEnabled;
++    _btnB.hidden = !abxyEnabled;
 +
 +    _btnLT.frame = VPadFrameForElement(cfg, VPadElementLT, safe);
 +    _btnRT.frame = VPadFrameForElement(cfg, VPadElementRT, safe);
 +    _btnMenu.frame = VPadFrameForElement(cfg, VPadElementMenu, safe);
 +    _btnStart.frame = VPadFrameForElement(cfg, VPadElementEnter, safe);
++    _btnLT.hidden = !ltEnabled;
++    _btnRT.hidden = !rtEnabled;
++    _btnMenu.hidden = !menuEnabled;
++    _btnStart.hidden = !enterEnabled;
 +    _btnMenu.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
 +    _btnStart.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
 +
@@ -625,7 +652,7 @@ index 3dc93b2..3a9166f 100644
  
  @implementation SDL_uikitmetalview
  
-@@ -52,11 +667,57 @@ - (instancetype)initWithFrame:(CGRect)frame
+@@ -52,11 +694,57 @@ - (instancetype)initWithFrame:(CGRect)frame
          self.tag = SDL_METALVIEW_TAG;
          self.layer.contentsScale = scale;
          [self updateDrawableSize];

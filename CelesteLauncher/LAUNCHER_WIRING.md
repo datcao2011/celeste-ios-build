@@ -1,17 +1,25 @@
 # Wiring the launcher config into the game
 
 ## 1. Where things live
-- `CelesteLauncher/*.swift` — SwiftUI launcher (8 files + this doc).
+- `CelesteLauncher/*.swift` — SwiftUI launcher (9 files + this doc).
 - Config: one JSON blob in `UserDefaults` key **`CelesteLauncherConfig`**
-  (`LauncherConfig.swift`). Written by the launcher; read by C# and by the
-  native SDL overlay. NSUserDefaults is shared app-wide, no extra files.
+  (`LauncherConfig.swift`, schemaVersion 2). Written by the launcher; read by
+  C# and by the native SDL overlay. NSUserDefaults is shared app-wide.
 - Sizing/position rules live in `OverlayGeometry.swift` and are mirrored 1:1
   in C inside `patches/SDL-virtualpad.patch` (`SDL_uikitmetalview.m`,
-  functions `VPadEffectiveSize` / `VPadEffectiveOpacity` / `VPadFrameForElement`).
+  functions `VPadEffectiveSize` / `VPadEffectiveOpacity` /
+  `VPadCfgElementBool` / `VPadFrameForElement`).
   - effectiveSize = baseSize × overlayScale × elementSizes[element]
   - effectiveOpacity = elementOpacity[element] ?? overlayOpacity
+  - isEnabled = elementEnabled[element] ?? true (false = hidden, no touches)
   - positions = normalized (0..1) SAFE-AREA coords = element CENTER, clamped
     to stay fully inside the safe area.
+- Overlay layout editor: `OverlayEditorView.swift` (fullScreenCover from
+  Settings "EDIT OVERLAY" / Play "Edit controls layout"). Edits are draft
+  until Save, which sets `layoutPreset = "Custom"` and stores the snapshot in
+  the reserved `customPresets["Custom"]` slot (chip in Settings re-applies it).
+  Geometry math is shared via `OverlayGeometry` — normalized ↔ points, snap
+  (1/20 of the safe rect), clamping, per-element effective size/opacity.
 
 ## 2. Game side (C#, `celestemeow/LauncherSettings.cs`)
 Started from `Main.cs` before `SDL_UIKitRunApp`. A background thread waits
@@ -34,7 +42,10 @@ Everything is individually try/catch'd and logged with `[LauncherSettings]`.
   user returns from the launcher and re-attaches/detaches the virtual
   controller when `showOverlay` toggles.
 - Floating joystick: `hitTest` claims touches in the lower-left activation
-  zone only when `stickFixed == false`; otherwise touches fall through.
+  zone only when `stickFixed == false` AND the stick is not disabled via
+  `elementEnabled[stick]`; otherwise touches fall through.
+- `elementEnabled[element]` (launcher editor "Hidden" toggle) hides the
+  element in `layoutSubviews` (`VPadCfgElementBool`, default YES).
 - `deadzone` → radial deadzone in `VPadStick.applyAxesX:y:`.
 - `haptics` → UIImpactFeedbackGenerator(.light) on button press.
 - `showFPSCounter` → CADisplayLink-driven label, top-left in safe area.

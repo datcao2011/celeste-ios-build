@@ -14,6 +14,9 @@
 //  OPACITY RULE:
 //      effectiveOpacity(element) = elementOpacity[element] ?? overlayOpacity
 //
+//  ENABLED RULE:
+//      elementEnabled[element] ?? true (false = element hidden, no touches)
+//
 //  POSITION RULE:
 //      positions are normalized (0..1) of the SAFE AREA rect and denote the
 //      element CENTER; each element is clamped to stay fully inside it.
@@ -28,16 +31,18 @@ struct Vec2: Codable, Equatable {
     var y: Float
 }
 
-/// Snapshot of one overlay layout (used by named custom presets).
+/// Snapshot of one overlay layout (used by named custom presets and the
+/// reserved "Custom" slot written by the overlay editor).
 struct OverlayLayout: Codable, Equatable {
     var positions: [String: Vec2] = [:]
     var elementSizes: [String: Float] = [:]
     var elementOpacity: [String: Float] = [:]
+    var elementEnabled: [String: Bool] = [:]
     var overlayScale: Float = 1.0
 }
 
 struct LauncherConfig: Codable, Equatable {
-    var schemaVersion: Int = 1
+    var schemaVersion: Int = 2
 
     // MARK: - On-screen controller overlay
     var showOverlay: Bool = true
@@ -53,6 +58,7 @@ struct LauncherConfig: Codable, Equatable {
     var positions: [String: Vec2] = [:]       // normalized safe-area coords (missing = default)
     var elementSizes: [String: Float] = [:]   // per-element multiplier, default 1.0
     var elementOpacity: [String: Float] = [:] // per-element, default overlayOpacity
+    var elementEnabled: [String: Bool] = [:]  // per-element, default true (false = hidden)
     var customPresets: [String: OverlayLayout] = [:]
 
     // MARK: - Performance
@@ -110,7 +116,7 @@ struct LauncherConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion    = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        schemaVersion    = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
         showOverlay      = try c.decodeIfPresent(Bool.self, forKey: .showOverlay) ?? true
         overlayOpacity   = try c.decodeIfPresent(Float.self, forKey: .overlayOpacity) ?? 0.35
         overlayScale     = try c.decodeIfPresent(Float.self, forKey: .overlayScale) ?? 1.0
@@ -124,6 +130,7 @@ struct LauncherConfig: Codable, Equatable {
         positions        = try c.decodeIfPresent([String: Vec2].self, forKey: .positions) ?? [:]
         elementSizes     = try c.decodeIfPresent([String: Float].self, forKey: .elementSizes) ?? [:]
         elementOpacity   = try c.decodeIfPresent([String: Float].self, forKey: .elementOpacity) ?? [:]
+        elementEnabled   = try c.decodeIfPresent([String: Bool].self, forKey: .elementEnabled) ?? [:]
         customPresets    = try c.decodeIfPresent([String: OverlayLayout].self, forKey: .customPresets) ?? [:]
         fpsCap           = try c.decodeIfPresent(Int.self, forKey: .fpsCap) ?? 60
         vsync            = try c.decodeIfPresent(Bool.self, forKey: .vsync) ?? true

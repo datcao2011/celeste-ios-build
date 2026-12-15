@@ -75,16 +75,16 @@ struct SettingsTabView: View {
                         SliderRow(title: "Opacity", value: Binding(get: { Double(config.overlayOpacity) }, set: { config.overlayOpacity = Float($0); config.save() }), range: 0.1...1.0)
 
                         HStack {
-                            settingLabel("Layout preset")
+                            settingLabel("Preset")
                             Spacer()
-                            ForEach(OverlayGeometry.builtInPresets + config.customPresets.keys.sorted(), id: \.self) { preset in
+                            ForEach(presetChoices, id: \.self) { preset in
                                 Chip(title: preset, isOn: config.layoutPreset == preset) {
                                     applyPreset(preset)
                                 }
                             }
                         }
 
-                        GlowButton(title: "EDIT LAYOUT", color: Color(red: 0.37, green: 0.92, blue: 0.83)) {
+                        GlowButton(title: "EDIT OVERLAY", color: Color(red: 0.37, green: 0.92, blue: 0.83)) {
                             onEditLayout()
                         }
                         .frame(height: 48)
@@ -140,13 +140,32 @@ struct SettingsTabView: View {
         UIScreen.main.maximumFramesPerSecond > 60
     }
 
+    /// Default | Left-handed | Compact | Custom (+ any named custom presets).
+    private var presetChoices: [String] {
+        OverlayGeometry.builtInPresets + ["Custom"] +
+        config.customPresets.keys.filter { $0 != "Custom" }.sorted()
+    }
+
     private func applyPreset(_ name: String) {
         config.layoutPreset = name
-        let preset = config.customPresets[name] ?? OverlayGeometry.presetLayout(name)
-        config.positions = preset.positions
-        config.elementSizes = preset.elementSizes
-        config.elementOpacity = preset.elementOpacity
-        config.overlayScale = preset.overlayScale
+        if name == "Custom" {
+            // "Custom" holds the last layout saved from the editor. If the
+            // slot is empty just mark the preset (current positions stay).
+            if let preset = config.customPresets["Custom"] {
+                config.positions = preset.positions
+                config.elementSizes = preset.elementSizes
+                config.elementOpacity = preset.elementOpacity
+                config.elementEnabled = preset.elementEnabled
+                config.overlayScale = preset.overlayScale
+            }
+        } else {
+            let preset = config.customPresets[name] ?? OverlayGeometry.presetLayout(name)
+            config.positions = preset.positions
+            config.elementSizes = preset.elementSizes
+            config.elementOpacity = preset.elementOpacity
+            config.elementEnabled = preset.elementEnabled
+            config.overlayScale = preset.overlayScale
+        }
         config.save()
         hapticsLight()
     }

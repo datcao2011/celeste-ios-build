@@ -21,7 +21,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .play: return "Play"
-        case .whatsNew: return "What's New"
+        case .whatsNew: return "News"
         case .settings: return "Settings"
         case .about: return "About"
         }
