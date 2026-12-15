@@ -45,7 +45,7 @@ namespace celestemeow
 
                 while (!_launchRequested)
                 {
-                    NSRunLoop.Main.RunMode(NSRunLoopMode.Default, NSDate.FromTimeIntervalSinceNow(0.25));
+                    NSRunLoop.Main.RunUntil(NSDate.FromTimeIntervalSinceNow(0.25));
                 }
 
                 if (_window != null)
@@ -118,7 +118,7 @@ namespace celestemeow
         {
             try
             {
-                NSData data = NSJsonSerialization.Serialize(cfg, NSJsonWritingOptions.PrettyPrinted);
+                NSData data = NSJsonSerialization.Serialize(cfg, NSJsonWritingOptions.None);
                 NSUserDefaults.StandardUserDefaults.SetValueForKey(data, new NSString(DefaultsKey));
             }
             catch (Exception ex)
@@ -152,7 +152,7 @@ namespace celestemeow
 
         internal static void SetBool(NSMutableDictionary cfg, string key, bool v)
         {
-            cfg[new NSString(key)] = NSNumber.FromBool(v);
+            cfg[new NSString(key)] = v ? NSNumber.FromBoolean(true) : NSNumber.FromBoolean(false);
         }
 
         internal static void SetStr(NSMutableDictionary cfg, string key, string v)
