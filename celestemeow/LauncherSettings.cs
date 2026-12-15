@@ -68,7 +68,11 @@ namespace celestemeow
                 ApplyFpsCap(json, engine);
                 ApplyVolumes(json);
                 ApplyVSync(json, engine);
-                ApplyResolutionScale(json, engine);
+                // Disabled: GraphicsDeviceManager.ApplyChanges from this
+                // background thread resizes the backbuffer mid-render and
+                // correlates with the invisible pause-menu HUD. resolutionScale
+                // stays display-only until a main-thread-safe path exists.
+                Console.WriteLine("[LauncherSettings] resolutionScale: skipped (unsafe ApplyChanges disabled)");
 
                 Console.WriteLine("[LauncherSettings] done");
             }
