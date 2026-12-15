@@ -16,7 +16,10 @@
 these instructions might be slightly wrong or have missing information because i wrote this like 3 months ago and don't remember every detail - if you have issues feel free to open an issue :3
 
 ## installing
-the script will tell you where the final .ipa file is located - just sideload it to your iOS device using something like TrollStore, AltStore or similar
+try to install it through Trollstore (if your iOS version is below 16.6), if cannot install Trollstore, install through Livecontainer or Sidestore or Altstore or any app that can sign & install ipa =)
+
+## Livecontainer Warning
+if you're using Livecontainer to install. pls turn Orientation Lock into Landscape or your game's screen may broke. by long-press the Celeste then choose Settings, Scroll down a bit and you can se the Orientation Lock, press on the dropdown next to the Orientation Lock, then choose Landscape.
 
 ## github actions
 there is a manual workflow (`.github/workflows/build-ios.yml`) that can build the ipa on a `macos-26` runner and upload it as a build artifact.
