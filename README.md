@@ -18,7 +18,7 @@ these instructions might be slightly wrong or have missing information because i
 ## installing
 try to install it through Trollstore (if your iOS version is below 16.6), if cannot install Trollstore, install through Livecontainer or Sidestore or Altstore or any app that can sign & install ipa =)
 
-## Livecontainer Warning
+## livecontainer warning
 if you're using Livecontainer to install. pls turn Orientation Lock into Landscape or your game's screen may broke. by long-press the Celeste then choose Settings, Scroll down a bit and you can se the Orientation Lock, press on the dropdown next to the Orientation Lock, then choose Landscape.
 
 ## github actions
