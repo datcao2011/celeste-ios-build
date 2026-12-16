@@ -121,6 +121,23 @@ jobs:
           xcode-select -p
           xcodebuild -version
 
+      - name: Ensure Metal Toolchain (Xcode 26)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Xcode 26 no longer bundles the Metal compiler — it is a separate,
+          # optional component. The patched SDL2 build compiles
+          # SDL_shaders_metal.metal and fails with "cannot execute tool
+          # 'metal' due to missing Metal Toolchain" without it (run 88ec117).
+          # downloadComponent is idempotent and fast when already installed.
+          if [ "${ENABLE_VIRTUAL_GAMECONTROLLER:-n}" != "y" ]; then
+            echo "Virtual gamecontroller disabled; skipping Metal Toolchain."
+            exit 0
+          fi
+          echo "Ensuring Metal Toolchain for $(xcodebuild -version | head -n 1)..."
+          xcodebuild -downloadComponent MetalToolchain
+          echo "Metal Toolchain ready."
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
