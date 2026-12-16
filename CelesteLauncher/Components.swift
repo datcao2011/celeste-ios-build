@@ -31,6 +31,8 @@ struct FlashButton: View {
 
             Text(title)
                 .font(.system(size: 16, weight: .bold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .foregroundColor(active ? Color.black : Color.white)
                 .opacity(active ? 1.0 : 0.9)
         }
