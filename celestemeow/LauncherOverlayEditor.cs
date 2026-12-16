@@ -202,7 +202,10 @@ namespace celestemeow
         /// sides, 20pt bottom) — everything outside is drawn RED while editing.
         private CGRect ValidRect()
         {
-            return SafeRect().Inset(new UIEdgeInsets(12, 12, 20, 12));
+            CGRect s = SafeRect();
+            return new CGRect(s.X + 12, s.Y + 12,
+                Math.Max(0, s.Width - 24),
+                Math.Max(0, s.Height - 32));
         }
 
         /// Largest centered 16:9 rect = where the game really renders.
@@ -680,10 +683,10 @@ namespace celestemeow
             {
                 CAShapeLayer shape = new CAShapeLayer();
                 shape.FillColor = UIColor.FromRGBA(0f, 0f, 0f, 0.35f).CGColor;
-                shape.FillRule = CAShapeLayerFillRule.EvenOdd;
+                shape.FillRule = "even-odd";
                 _letterbox.Layer.AddSublayer(shape);
             }
-            existing = _letterbox.Layer.Sublayers[0] as CAShapeLayer;
+            CAShapeLayer existing = _letterbox.Layer.Sublayers[0] as CAShapeLayer;
             if (existing != null)
             {
                 CGPath p = new CGPath();
@@ -812,7 +815,11 @@ namespace celestemeow
             {
                 CGPoint c = GhostCenter(_selected, safe);
                 bool elementNearTop = (safe.Y + (nfloat)c.Y * ch) < View.Bounds.Height / 2;
-                nfloat pw = Math.Min(460, View.Bounds.Width - 32);
+                nfloat pw = View.Bounds.Width - 32;
+                if (pw > 460)
+                {
+                    pw = 460;
+                }
                 nfloat ph = 96;
                 nfloat px = (View.Bounds.Width - pw) / 2;
                 nfloat py = elementNearTop
