@@ -8,14 +8,28 @@ using UIKit;
 namespace celestemeow
 {
     /// <summary>
-    /// Full-screen overlay layout editor (C# port of OverlayEditorView.swift):
-    /// drag each control inside a canvas that represents the screen, resize
-    /// with pinch or the Size slider, set per-element Opacity and Visible,
-    /// snap to a 1/20 grid. Save writes positions/elementSizes/elementOpacity/
-    /// elementEnabled + layoutPreset="Custom" into the shared
-    /// "CelesteLauncherConfig" blob — same geometry the native overlay applies
-    /// (normalized 0..1 safe-rect coords = element CENTER, clamped fully
-    /// inside; effectiveSize = baseSize * overlayScale * elementSizes[e]).
+    /// Full-screen overlay layout editor (C# port of the redesigned
+    /// OverlayEditorView.swift — TRUE FULL-SCREEN WYSIWYG):
+    /// - The canvas fills the ENTIRE screen (no header rows, no permanent
+    ///   slider panel). Elements render at their REAL size/opacity using the
+    ///   same formulas as the native overlay; positions stay normalized to
+    ///   the SAFE-AREA rect (editor == OverlayGeometry == native overlay).
+    /// - Background = "EditorPreviewBG" asset (Celeste title screen), aspect
+    ///   fill, dimmed ~60%; falls back to plain dark when absent. A dashed
+    ///   centered 16:9 rect shows where the game really renders, with dim
+    ///   letterbox bars outside it.
+    /// - Toolbar is HIDDEN by default: tap empty canvas to reveal (or
+    ///   deselect); it auto-hides after ~3s of no interaction and never
+    ///   hides while dragging/pinching/sliding or while an alert is shown.
+    ///   Per-element Size/Opacity/Visible live in a compact popover placed
+    ///   on the OPPOSITE side of the selected element.
+    /// - Red hatched safe zones (notch/island + home strip, min margins
+    ///   12pt sides / 20pt bottom) show while an element is selected; drops
+    ///   are clamped live to the nearest valid spot and the element tints
+    ///   red when its frame presses against an edge.
+    /// - Draft semantics: edits touch local copies only; Save commits into
+    ///   the shared "CelesteLauncherConfig" blob (layoutPreset="Custom" +
+    ///   snapshot), Cancel discards without touching anything.
     /// </summary>
     internal static class OverlayEditorLauncher
     {
@@ -81,31 +95,43 @@ namespace celestemeow
         private readonly Dictionary<string, float> _opacity = new Dictionary<string, float>();
         private readonly Dictionary<string, bool> _enabled = new Dictionary<string, bool>();
         private readonly float _overlayScale;
+        private readonly float _buttonGap;
 
-        private string _selected = "stick";
+        private string _selected = null;
         private bool _snap = true;
-
-        private UIView _canvas;
-        private readonly Dictionary<string, UIView> _ghosts = new Dictionary<string, UIView>();
-        private UISlider _sizeSlider;
-        private UISlider _opacitySlider;
-        private UISwitch _visibleSwitch;
-        private UIButton _snapButton;
-        private UIButton _resetButton;
-        private UIButton _cancelButton;
-        private UIButton _saveButton;
-        private UIScrollView _chipsScroll;
-        private readonly List<UIButton> _chips = new List<UIButton>();
-        private CAShapeLayer _grid;
+        private bool _showGrid = true;
+        private bool _toolbarVisible = false;
+        private bool _interacting = false;
+        private int _hideToken = 0;
+        private NSTimer _hideTimer;
 
         private CGPoint _panStartNorm;
         private nfloat _pinchStartSize = 1.0f;
+
+        // Chrome
+        private UIView _canvas;
+        private UIView _bgImage;         // may stay null when asset absent
+        private UIView _letterbox;
+        private UIView _frameBorder;
+        private UIView _toolbar;
+        private UIScrollView _toolbarScroll;
+        private UIView _popover;
+        private UISlider _sizeSlider;
+        private UISlider _opacitySlider;
+        private UISwitch _visibleSwitch;
+        private readonly List<UIButton> _chips = new List<UIButton>();
+        private UIButton _snapButton;
+        private UIButton _gridButton;
+        private readonly Dictionary<string, UIView> _zoneBands = new Dictionary<string, UIView>();
+        private CAShapeLayer _grid;
+        private readonly Dictionary<string, UIView> _ghosts = new Dictionary<string, UIView>();
 
         public OverlayEditorController(NSMutableDictionary cfg, Action onDone)
         {
             _cfg = cfg;
             _onDone = onDone;
             _overlayScale = LauncherUI.GetFloat(cfg, "overlayScale", 1.0f);
+            _buttonGap = LauncherUI.GetFloat(cfg, "buttonGap", 32f);
 
             NSDictionary savedPos = cfg[new NSString("positions")] as NSDictionary;
             NSDictionary savedSize = cfg[new NSString("elementSizes")] as NSDictionary;
@@ -147,9 +173,11 @@ namespace celestemeow
             base.ViewDidLoad();
             View.BackgroundColor = UIColor.FromRGB(0.09f, 0.08f, 0.18f);
 
-            BuildToolbar();
+            BuildBackground();
             BuildCanvas();
-            BuildControls();
+            BuildZones();
+            BuildToolbar();
+            BuildPopover();
         }
 
         public override void ViewDidLayoutSubviews()
@@ -159,46 +187,101 @@ namespace celestemeow
             LayoutAll();
         }
 
+        // ---------- geometry helpers ----------
+
+        private CGRect SafeRect()
+        {
+            UIEdgeInsets i = View.SafeAreaInsets;
+            CGRect b = View.Bounds;
+            return new CGRect(i.Left, i.Top,
+                Math.Max(0, b.Width - i.Left - i.Right),
+                Math.Max(0, b.Height - i.Top - i.Bottom));
+        }
+
+        /// Drop-valid rect: safe area minus the minimum margins (12pt top and
+        /// sides, 20pt bottom) — everything outside is drawn RED while editing.
+        private CGRect ValidRect()
+        {
+            return SafeRect().Inset(new UIEdgeInsets(12, 12, 20, 12));
+        }
+
+        /// Largest centered 16:9 rect = where the game really renders.
+        private CGRect GameFrame()
+        {
+            CGRect b = View.Bounds;
+            nfloat w = b.Width;
+            nfloat h = w * 9f / 16f;
+            if (h > b.Height)
+            {
+                h = b.Height;
+                w = h * 16f / 9f;
+            }
+            return new CGRect((b.Width - w) / 2, (b.Height - h) / 2, w, h);
+        }
+
+        private float ElementScale(string key)
+        {
+            return _overlayScale * _size[key];
+        }
+
         // ---------- construction ----------
 
-        private void BuildToolbar()
+        private void BuildBackground()
         {
-            UILabel title = new UILabel();
-            title.Text = "Edit overlay";
-            title.Font = UIFont.BoldSystemFontOfSize(17);
-            title.TextColor = UIColor.White;
-            title.Tag = 300;
-            title.AdjustsFontSizeToFitWidth = true;
-            title.MinimumFontSize = 11;
-            View.AddSubview(title);
+            UIImage img = UIImage.FromBundle("EditorPreviewBG");
+            if (img != null)
+            {
+                _bgImage = new UIImageView(img);
+                _bgImage.ContentMode = UIViewContentMode.ScaleAspectFill;
+                _bgImage.ClipsToBounds = true;
+                _bgImage.UserInteractionEnabled = false;
+                View.AddSubview(_bgImage);
+            }
 
-            _snapButton = MakeButton("Snap", delegate { _snap = !_snap; LayoutChrome(); LayoutAll(); });
-            View.AddSubview(_snapButton);
+            UIView dim = new UIView();
+            dim.BackgroundColor = UIColor.FromRGBA(0f, 0f, 0f, 0.60f);
+            dim.UserInteractionEnabled = false;
+            View.AddSubview(dim);
+            _letterbox = dim;   // frame recomputed in LayoutChrome (hole + bars)
 
-            _resetButton = MakeButton("Reset", ConfirmReset);
-            View.AddSubview(_resetButton);
-
-            _cancelButton = MakeButton("Cancel", Dismiss);
-            View.AddSubview(_cancelButton);
-
-            _saveButton = MakeButton("Save", Save);
-            View.AddSubview(_saveButton);
+            // Dashed outline of the centered 16:9 game frame.
+            UIView border = new UIView();
+            border.UserInteractionEnabled = false;
+            CAShapeLayer line = new CAShapeLayer();
+            line.StrokeColor = UIColor.FromRGBA(1f, 1f, 1f, 0.30f).CGColor;
+            line.FillColor = UIColor.Clear.CGColor;
+            line.LineWidth = 1f;
+            line.LineDashPattern = new NSNumber[] { new NSNumber(6), new NSNumber(5) };
+            border.Layer.AddSublayer(line);
+            border.Tag = 911;
+            View.AddSubview(border);
+            _frameBorder = border;
         }
 
         private void BuildCanvas()
         {
             _canvas = new UIView();
-            _canvas.Layer.CornerRadius = 14;
-            _canvas.Layer.BorderColor = UIColor.FromRGBA(1f, 1f, 1f, 0.25f).CGColor;
-            _canvas.Layer.BorderWidth = 1;
-            _canvas.ClipsToBounds = true;
-            _canvas.BackgroundColor = UIColor.FromRGB(0.05f, 0.05f, 0.12f);
+            _canvas.BackgroundColor = UIColor.Clear;
             View.AddSubview(_canvas);
 
             _grid = new CAShapeLayer();
             _grid.StrokeColor = UIColor.FromRGBA(1f, 1f, 1f, 0.09f).CGColor;
             _grid.LineWidth = 0.5f;
+            _grid.Hidden = true;
             _canvas.Layer.AddSublayer(_grid);
+
+            // Empty-canvas tap: deselect, or toggle the toolbar. The gesture
+            // lives on the canvas; touches that land on a ghost (g.View is a
+            // subview) are ignored here so selection is never undone.
+            UITapGestureRecognizer canvasTap = new UITapGestureRecognizer((UITapGestureRecognizer g) =>
+            {
+                if (g.View != _canvas)
+                {
+                    return;
+                }
+                CanvasTapped();
+            });
+            _canvas.AddGestureRecognizer(canvasTap);
 
             foreach (string key in ElementKeys)
             {
@@ -212,13 +295,17 @@ namespace celestemeow
         {
             UIView ghost = new UIView();
             ghost.Layer.CornerRadius = 10;
+            ghost.Layer.BorderWidth = 1.5f;
+            ghost.Layer.BorderColor = UIColor.FromRGBA(1f, 1f, 1f, 0.25f).CGColor;
             ghost.UserInteractionEnabled = true;
 
             UILabel label = new UILabel();
             label.Tag = 100;
             label.TextAlignment = UITextAlignment.Center;
-            label.Font = UIFont.BoldSystemFontOfSize(12);
+            label.Font = UIFont.BoldSystemFontOfSize(13);
             label.TextColor = UIColor.White;
+            label.AdjustsFontSizeToFitWidth = true;
+            label.MinimumFontSize = 9f;
             label.UserInteractionEnabled = false;
             ghost.AddSubview(label);
 
@@ -250,6 +337,7 @@ namespace celestemeow
                 CGPoint t = g.TranslationInView(_canvas);
                 if (g.State == UIGestureRecognizerState.Began)
                 {
+                    _interacting = true;
                     Select(key);
                     CGPoint n = _pos[key];
                     _panStartNorm = new CGPoint(n.X, n.Y);
@@ -257,13 +345,13 @@ namespace celestemeow
                 }
                 if (g.State == UIGestureRecognizerState.Changed || g.State == UIGestureRecognizerState.Ended)
                 {
-                    CGSize canvasSize = _canvas.Bounds.Size;
-                    if (canvasSize.Width < 1 || canvasSize.Height < 1)
+                    CGSize safe = SafeRect().Size;
+                    if (safe.Width < 1 || safe.Height < 1)
                     {
                         return;
                     }
-                    double nx = _panStartNorm.X + t.X / canvasSize.Width;
-                    double ny = _panStartNorm.Y + t.Y / canvasSize.Height;
+                    double nx = _panStartNorm.X + t.X / safe.Width;
+                    double ny = _panStartNorm.Y + t.Y / safe.Height;
                     if (_snap)
                     {
                         nx = Math.Round(nx * 20.0) / 20.0;
@@ -272,7 +360,9 @@ namespace celestemeow
                     SetPos(key, new CGPoint(nx, ny));
                     if (g.State == UIGestureRecognizerState.Ended)
                     {
+                        _interacting = false;
                         LauncherUI.Haptic();
+                        KeepToolbar();
                     }
                 }
             });
@@ -281,148 +371,357 @@ namespace celestemeow
             UITapGestureRecognizer tap = new UITapGestureRecognizer((UITapGestureRecognizer g) => Select(key));
             ghost.AddGestureRecognizer(tap);
 
-            return ghost;
-        }
-
-        private void BuildControls()
-        {
-            _chipsScroll = new UIScrollView();
-            _chipsScroll.ShowsHorizontalScrollIndicator = false;
-            View.AddSubview(_chipsScroll);
-
-            nfloat x = 12;
-            for (int i = 0; i < ElementKeys.Length; i++)
-            {
-                string key = ElementKeys[i];
-                UIButton chip = MakeButton(ElementLabels[i], delegate { Select(key); });
-                chip.Frame = new CGRect(x, 6, Math.Max(64, ElementLabels[i].Length * 9 + 24), 32);
-                _chipsScroll.AddSubview(chip);
-                _chips.Add(chip);
-                x += chip.Frame.Width + 8;
-            }
-            _chipsScroll.ContentSize = new CGSize(x, 44);
-
-            UILabel sizeLabel = MakeMiniLabel("Size", 301);
-            View.AddSubview(sizeLabel);
-
-            _sizeSlider = new UISlider();
-            _sizeSlider.MinValue = 0.4f;
-            _sizeSlider.MaxValue = 2.0f;
-            _sizeSlider.ValueChanged += delegate
-            {
-                _size[_selected] = _sizeSlider.Value;
-                LayoutAll();
-            };
-            View.AddSubview(_sizeSlider);
-
-            UILabel opLabel = MakeMiniLabel("Opacity", 302);
-            View.AddSubview(opLabel);
-
-            _opacitySlider = new UISlider();
-            _opacitySlider.MinValue = 0.1f;
-            _opacitySlider.MaxValue = 1.0f;
-            _opacitySlider.ValueChanged += delegate
-            {
-                _opacity[_selected] = _opacitySlider.Value;
-                LayoutAll();
-            };
-            View.AddSubview(_opacitySlider);
-
-            UILabel visLabel = MakeMiniLabel("Visible", 303);
-            View.AddSubview(visLabel);
-
-            _visibleSwitch = new UISwitch();
-            _visibleSwitch.ValueChanged += delegate
-            {
-                _enabled[_selected] = _visibleSwitch.On;
-                LayoutAll();
-            };
-            View.AddSubview(_visibleSwitch);
-
             UIPinchGestureRecognizer pinch = new UIPinchGestureRecognizer(delegate (UIPinchGestureRecognizer g)
             {
                 if (g.State == UIGestureRecognizerState.Began)
                 {
-                    _pinchStartSize = (nfloat)_size[_selected];
-                    Select(_selected);
+                    _interacting = true;
+                    _pinchStartSize = _size[key];
+                    Select(key);
                 }
                 if (g.State == UIGestureRecognizerState.Changed || g.State == UIGestureRecognizerState.Ended)
                 {
                     float s = (float)(_pinchStartSize * g.Scale);
-                    _size[_selected] = Math.Min(2.0f, Math.Max(0.4f, s));
+                    _size[key] = Math.Min(2.0f, Math.Max(0.4f, s));
                     if (g.State == UIGestureRecognizerState.Ended)
                     {
+                        _interacting = false;
                         LauncherUI.Haptic();
+                        KeepToolbar();
                     }
                     LayoutAll();
                 }
             });
-            View.AddGestureRecognizer(pinch);
+            ghost.AddGestureRecognizer(pinch);
+
+            return ghost;
+        }
+
+        private void BuildZones()
+        {
+            string[] zones = { "top", "bottom", "left", "right" };
+            foreach (string z in zones)
+            {
+                UIView band = new UIView();
+                band.BackgroundColor = UIColor.FromRGBA(1f, 0.20f, 0.20f, 0.14f);
+                band.UserInteractionEnabled = false;
+                band.Hidden = true;
+
+                UILabel l = new UILabel();
+                l.Text = "UNSAFE";
+                l.Font = UIFont.BoldSystemFontOfSize(9);
+                l.TextColor = UIColor.FromRGBA(1f, 0.20f, 0.20f, 0.75f);
+                l.TextAlignment = UITextAlignment.Center;
+                l.Tag = 201;
+                l.UserInteractionEnabled = false;
+                band.AddSubview(l);
+
+                View.AddSubview(band);
+                _zoneBands[z] = band;
+            }
+        }
+
+        private void BuildToolbar()
+        {
+            _toolbar = new UIView();
+            _toolbar.BackgroundColor = UIColor.FromRGBA(0f, 0f, 0f, 0.82f);
+            _toolbar.Hidden = true;
+            View.AddSubview(_toolbar);
+
+            UIView hairline = new UIView();
+            hairline.BackgroundColor = UIColor.FromRGBA(1f, 1f, 1f, 0.14f);
+            hairline.UserInteractionEnabled = false;
+            hairline.Tag = 202;
+            _toolbar.AddSubview(hairline);
+
+            _toolbarScroll = new UIScrollView();
+            _toolbarScroll.ShowsHorizontalScrollIndicator = false;
+            _toolbar.AddSubview(_toolbarScroll);
+
+            nfloat x = 12;
+            _snapButton = MakeButton("Snap", delegate
+            {
+                _snap = !_snap;
+                StyleSnapGrid();
+                LayoutAll();
+                KeepToolbar();
+            });
+            _snapButton.Frame = new CGRect(x, 6, 64, 44);
+            x += 64 + 8;
+            _toolbarScroll.AddSubview(_snapButton);
+
+            _gridButton = MakeButton("Grid", delegate
+            {
+                _showGrid = !_showGrid;
+                StyleSnapGrid();
+                LayoutAll();
+                KeepToolbar();
+            });
+            _gridButton.Frame = new CGRect(x, 6, 60, 44);
+            x += 60 + 8;
+            _toolbarScroll.AddSubview(_gridButton);
+
+            UIButton reset = MakeButton("Reset", delegate
+            {
+                KeepToolbar();
+                ConfirmReset();
+            });
+            reset.Frame = new CGRect(x, 6, 68, 44);
+            x += 68 + 8;
+            _toolbarScroll.AddSubview(reset);
+
+            UIButton cancel = MakeButton("Cancel", delegate
+            {
+                KeepToolbar();
+                CancelEdit();
+            });
+            cancel.Frame = new CGRect(x, 6, 72, 44);
+            x += 72 + 8;
+            _toolbarScroll.AddSubview(cancel);
+
+            UIButton save = MakeButton("Save", delegate { Save(); });
+            save.Frame = new CGRect(x, 6, 62, 44);
+            x += 62 + 14;
+            _toolbarScroll.AddSubview(save);
+
+            UIView sep = new UIView();
+            sep.BackgroundColor = UIColor.FromRGBA(1f, 1f, 1f, 0.25f);
+            sep.Frame = new CGRect(x, 15, 1, 26);
+            x += 1 + 14;
+            sep.UserInteractionEnabled = false;
+            _toolbarScroll.AddSubview(sep);
+
+            for (int i = 0; i < ElementKeys.Length; i++)
+            {
+                string key = ElementKeys[i];
+                UIButton chip = MakeButton(ElementLabels[i], delegate
+                {
+                    Select(key);
+                    KeepToolbar();
+                });
+                chip.Frame = new CGRect(x, 8, Math.Max(64, ElementLabels[i].Length * 9 + 24), 40);
+                _chipsScrollWidth = x + chip.Frame.Width + 12;
+                _toolbarScroll.AddSubview(chip);
+                _chips.Add(chip);
+                x += chip.Frame.Width + 8;
+            }
+            _toolbarScroll.ContentSize = new CGSize(_chipsScrollWidth, 56);
+        }
+
+        private nfloat _chipsScrollWidth;
+
+        private void BuildPopover()
+        {
+            _popover = new UIView();
+            _popover.Layer.CornerRadius = 14;
+            _popover.Layer.BorderWidth = 1;
+            _popover.Layer.BorderColor = UIColor.FromRGBA(1f, 1f, 1f, 0.18f).CGColor;
+            _popover.BackgroundColor = UIColor.FromRGBA(0f, 0f, 0f, 0.82f);
+            _popover.Hidden = true;
+            View.AddSubview(_popover);
+
+            UILabel title = new UILabel();
+            title.Tag = 210;
+            title.Font = UIFont.SystemFontOfSize(11);
+            title.TextColor = UIColor.FromRGBA(1f, 1f, 1f, 0.65f);
+            title.UserInteractionEnabled = false;
+            _popover.AddSubview(title);
+
+            UILabel sizeLabel = new UILabel();
+            sizeLabel.Text = "Size";
+            sizeLabel.Font = UIFont.SystemFontOfSize(10);
+            sizeLabel.TextColor = UIColor.FromRGBA(1f, 1f, 1f, 0.6f);
+            sizeLabel.UserInteractionEnabled = false;
+            sizeLabel.Tag = 211;
+            _popover.AddSubview(sizeLabel);
+
+            _sizeSlider = new UISlider();
+            _sizeSlider.MinValue = 0.4f;
+            _sizeSlider.MaxValue = 2.0f;
+            _sizeSlider.TouchDown += delegate { _interacting = true; };
+            _sizeSlider.TouchUpInside += delegate { SliderEditingEnded(); };
+            _sizeSlider.TouchUpOutside += delegate { SliderEditingEnded(); };
+            _sizeSlider.ValueChanged += delegate
+            {
+                if (_selected != null)
+                {
+                    _size[_selected] = _sizeSlider.Value;
+                }
+                LayoutAll();
+            };
+            _popover.AddSubview(_sizeSlider);
+
+            UILabel opLabel = new UILabel();
+            opLabel.Text = "Opacity";
+            opLabel.Font = UIFont.SystemFontOfSize(10);
+            opLabel.TextColor = UIColor.FromRGBA(1f, 1f, 1f, 0.6f);
+            opLabel.UserInteractionEnabled = false;
+            opLabel.Tag = 212;
+            _popover.AddSubview(opLabel);
+
+            _opacitySlider = new UISlider();
+            _opacitySlider.MinValue = 0.1f;
+            _opacitySlider.MaxValue = 1.0f;
+            _opacitySlider.TouchDown += delegate { _interacting = true; };
+            _opacitySlider.TouchUpInside += delegate { SliderEditingEnded(); };
+            _opacitySlider.TouchUpOutside += delegate { SliderEditingEnded(); };
+            _opacitySlider.ValueChanged += delegate
+            {
+                if (_selected != null)
+                {
+                    _opacity[_selected] = _opacitySlider.Value;
+                }
+                LayoutAll();
+            };
+            _popover.AddSubview(_opacitySlider);
+
+            UILabel visLabel = new UILabel();
+            visLabel.Text = "Visible";
+            visLabel.Font = UIFont.SystemFontOfSize(10);
+            visLabel.TextColor = UIColor.FromRGBA(1f, 1f, 1f, 0.6f);
+            visLabel.UserInteractionEnabled = false;
+            visLabel.Tag = 213;
+            _popover.AddSubview(visLabel);
+
+            _visibleSwitch = new UISwitch();
+            _visibleSwitch.ValueChanged += delegate
+            {
+                if (_selected != null)
+                {
+                    _enabled[_selected] = _visibleSwitch.On;
+                    LauncherUI.Haptic();
+                }
+                LayoutAll();
+                KeepToolbar();
+            };
+            _popover.AddSubview(_visibleSwitch);
+        }
+
+        private void SliderEditingEnded()
+        {
+            _interacting = false;
+            LauncherUI.Haptic();
+            KeepToolbar();
+        }
+
+        private void StyleSnapGrid()
+        {
+            _snapButton.BackgroundColor = _snap ? UIColor.White : UIColor.FromRGBA(1f, 1f, 1f, 0.12f);
+            _snapButton.SetTitleColor(_snap ? UIColor.Black : UIColor.White, UIControlState.Normal);
+            _gridButton.BackgroundColor = _showGrid ? UIColor.White : UIColor.FromRGBA(1f, 1f, 1f, 0.12f);
+            _gridButton.SetTitleColor(_showGrid ? UIColor.Black : UIColor.White, UIControlState.Normal);
+        }
+
+        private UIButton MakeButton(string title, Action action)
+        {
+            UIButton b = UIButton.FromType(UIButtonType.System);
+            b.SetTitle(title, UIControlState.Normal);
+            b.SetTitleColor(UIColor.White, UIControlState.Normal);
+            b.Font = UIFont.SystemFontOfSize(13);
+            b.BackgroundColor = UIColor.FromRGBA(1f, 1f, 1f, 0.12f);
+            b.Layer.CornerRadius = 8;
+            b.TouchUpInside += delegate
+            {
+                LauncherUI.Haptic();
+                action();
+            };
+            return b;
         }
 
         // ---------- chrome layout ----------
 
         private void LayoutChrome()
         {
-            nfloat w = View.Bounds.Width;
-            nfloat safeL = View.SafeAreaInsets.Left;
-            nfloat safeR = View.SafeAreaInsets.Right;
+            CGRect b = View.Bounds;
+            nfloat w = b.Width;
+            nfloat h = b.Height;
+            UIEdgeInsets ins = View.SafeAreaInsets;
 
-            // Toolbar row: y 10..46 (title + action buttons). Respect the
-            // leading/trailing safe-area insets (notch side in landscape).
-            UILabel title = (UILabel)View.ViewWithTag(300);
-            if (title != null)
+            if (_bgImage != null)
             {
-                title.Frame = new CGRect(16 + safeL, 10, Math.Max(120, w - safeL - safeR - 360), 36);
+                _bgImage.Frame = b;
             }
-            _snapButton.Frame = new CGRect(w - safeR - 330, 10, 74, 36);
-            _resetButton.Frame = new CGRect(w - safeR - 250, 10, 74, 36);
-            _cancelButton.Frame = new CGRect(w - safeR - 170, 10, 74, 36);
-            _saveButton.Frame = new CGRect(w - safeR - 90, 10, 74, 36);
-            _snapButton.BackgroundColor = _snap ? UIColor.White : UIColor.FromRGBA(1f, 1f, 1f, 0.12f);
-            _snapButton.SetTitleColor(_snap ? UIColor.Black : UIColor.White, UIControlState.Normal);
+            _letterbox.Frame = b;
+            UpdateLetterbox();
 
-            // Element chips live in their OWN row BELOW the toolbar
-            // (y 52..96). They must never overlap the toolbar buttons: this
-            // scroll used to sit at y=0 on top of them, swallowing every
-            // touch aimed at Snap/Reset/Cancel/Save.
-            _chipsScroll.Frame = new CGRect(0, 52, w, 44);
-            _chipsScroll.ContentInset = new UIEdgeInsets(0, safeL, 0, safeR);
+            _toolbar.Frame = new CGRect(0, ins.Top, w, 56);
+            _toolbarScroll.Frame = new CGRect(0, 0, w, 56);
+            UIView hairline = _toolbar.ViewWithTag(202);
+            if (hairline != null)
+            {
+                hairline.Frame = new CGRect(0, 55, w, 1);
+            }
+            _toolbar.Alpha = _toolbarVisible ? 1f : 0f;
+            _toolbar.Hidden = !_toolbarVisible;
 
-            UILabel sizeLabel = (UILabel)View.ViewWithTag(301);
-            UILabel opLabel = (UILabel)View.ViewWithTag(302);
-            UILabel visLabel = (UILabel)View.ViewWithTag(303);
-            nfloat rowY = h() - 92;
-            if (sizeLabel != null)
+            foreach (KeyValuePair<string, UIView> kv in _zoneBands)
             {
-                sizeLabel.Frame = new CGRect(16, rowY, 110, 18);
+                kv.Value.Frame = ZoneFrame(kv.Key);
+                UILabel l = (UILabel)kv.Value.ViewWithTag(201);
+                if (l != null)
+                {
+                    l.Frame = kv.Value.Bounds;
+                    l.Hidden = kv.Value.Bounds.Height < 18 || kv.Value.Bounds.Width < 90;
+                }
             }
-            if (opLabel != null)
-            {
-                opLabel.Frame = new CGRect(16, rowY + 34, 110, 18);
-            }
-            if (visLabel != null)
-            {
-                visLabel.Frame = new CGRect(w - 250, rowY, 80, 18);
-            }
-            _sizeSlider.Frame = new CGRect(140, rowY - 4, w / 2 - 160, 30);
-            _opacitySlider.Frame = new CGRect(140, rowY + 30, w / 2 - 160, 30);
-            _visibleSwitch.Frame = new CGRect(w - 165, rowY - 6, 51, 31);
         }
 
-        private nfloat h()
+        /// Dim bars OUTSIDE the centered 16:9 game frame (even-odd fill).
+        private void UpdateLetterbox()
         {
-            return View.Bounds.Height;
+            if (_letterbox == null)
+            {
+                return;
+            }
+            CGRect b = View.Bounds;
+            CGRect f = GameFrame();
+
+            if (_letterbox.Layer.Sublayers == null || _letterbox.Layer.Sublayers.Length == 0)
+            {
+                CAShapeLayer shape = new CAShapeLayer();
+                shape.FillColor = UIColor.FromRGBA(0f, 0f, 0f, 0.35f).CGColor;
+                shape.FillRule = CAShapeLayerFillRule.EvenOdd;
+                _letterbox.Layer.AddSublayer(shape);
+            }
+            existing = _letterbox.Layer.Sublayers[0] as CAShapeLayer;
+            if (existing != null)
+            {
+                CGPath p = new CGPath();
+                p.AddRect(new CGRect(0, 0, b.Width, b.Height));
+                p.AddRect(f);
+                existing.Path = p;
+                p.Dispose();
+                existing.Frame = new CGRect(0, 0, b.Width, b.Height);
+            }
+
+            UIView border = View.ViewWithTag(911);
+            if (border != null)
+            {
+                border.Frame = f;
+                CAShapeLayer line = border.Layer.Sublayers != null && border.Layer.Sublayers.Length > 0
+                    ? border.Layer.Sublayers[0] as CAShapeLayer
+                    : null;
+                if (line != null)
+                {
+                    CGPath lp = CGPath.FromRect(border.Bounds);
+                    line.Path = lp;
+                    lp.Dispose();
+                    line.Frame = border.Bounds;
+                }
+            }
         }
 
-        private UILabel MakeMiniLabel(string text, int tag)
+        private CGRect ZoneFrame(string zone)
         {
-            UILabel l = new UILabel();
-            l.Tag = tag;
-            l.Font = UIFont.SystemFontOfSize(11);
-            l.TextColor = UIColor.FromRGBA(1f, 1f, 1f, 0.6f);
-            l.Text = text;
-            return l;
+            CGRect s = View.Bounds;
+            CGRect v = ValidRect();
+            switch (zone)
+            {
+                case "top": return new CGRect(0, 0, s.Width, v.Y);
+                case "bottom": return new CGRect(0, v.GetMaxY(), s.Width, Math.Max(0, s.Height - v.GetMaxY()));
+                case "left": return new CGRect(0, v.Y, v.X, v.Height);
+                default: return new CGRect(v.GetMaxX(), v.Y, Math.Max(0, s.Width - v.GetMaxX()), v.Height);
+            }
         }
 
         // ---------- element layout / rendering ----------
@@ -433,20 +732,16 @@ namespace celestemeow
             {
                 return;
             }
-            nfloat w = View.Bounds.Width;
-            nfloat hh = View.Bounds.Height;
-
-            // Canvas starts below the chips row (toolbar 46 + chips 44 + gap).
-            _canvas.Frame = new CGRect(16 + View.SafeAreaInsets.Left, 104,
-                w - View.SafeAreaInsets.Left - View.SafeAreaInsets.Right - 32, hh - 104 - 100);
-            UpdateGrid();
-
-            nfloat cw = _canvas.Bounds.Width;
-            nfloat ch = _canvas.Bounds.Height;
+            CGRect safe = SafeRect();
+            CGRect valid = ValidRect();
+            nfloat cw = safe.Width;
+            nfloat ch = safe.Height;
             if (cw < 1 || ch < 1)
             {
                 return;
             }
+
+            UpdateGrid();
 
             foreach (string key in ElementKeys)
             {
@@ -454,21 +749,27 @@ namespace celestemeow
                 UIView ghost = _ghosts[key];
                 nfloat gw = (nfloat)eff.Width;
                 nfloat gh = (nfloat)eff.Height;
+
+                CGPoint center = GhostCenter(key, safe);
                 ghost.Frame = new CGRect(0, 0, gw, gh);
+                ghost.Center = new CGPoint(safe.X + (nfloat)center.X * cw, safe.Y + (nfloat)center.Y * ch);
 
                 bool isSel = _selected == key;
                 bool isOn = _enabled[key];
-                bool overlap = Overlaps(key, cw, ch);
+                bool overlap = isSel && Overlaps(key, cw, ch);
+                bool edge = isSel && TouchesValidEdge(key, valid);
 
                 ghost.Alpha = (nfloat)(_opacity[key] * (isOn ? 1.0 : 0.18));
-                ghost.Layer.BorderColor = isSel
-                    ? (overlap ? UIColor.Red.CGColor : UIColor.FromRGB(0.37f, 0.92f, 0.83f).CGColor)
-                    : UIColor.FromRGBA(1f, 1f, 1f, 0.25f).CGColor;
-                ghost.Layer.BorderWidth = isSel ? 2 : 1.5f;
+                ghost.Layer.BorderColor = edge
+                    ? UIColor.FromRGBA(1f, 0.20f, 0.20f, 0.9f).CGColor
+                    : overlap
+                        ? UIColor.Red.CGColor
+                        : isSel
+                            ? AccentFor(key).CGColor
+                            : UIColor.FromRGBA(1f, 1f, 1f, 0.25f).CGColor;
+                ghost.Layer.BorderWidth = edge ? 3f : (isSel ? 2f : 1.5f);
                 ghost.Layer.CornerRadius = key == "stick" ? gw / 2 : 10;
-                ghost.Layer.ShadowColor = (isSel && !overlap)
-                    ? UIColor.FromRGB(0.37f, 0.92f, 0.83f).CGColor
-                    : UIColor.Clear.CGColor;
+                ghost.Layer.ShadowColor = (isSel && !overlap) ? AccentFor(key).CGColor : UIColor.Clear.CGColor;
                 ghost.Layer.ShadowOpacity = (isSel && !overlap) ? 0.8f : 0f;
                 ghost.Layer.ShadowRadius = 10;
                 ghost.BackgroundColor = key == "stick"
@@ -479,16 +780,13 @@ namespace celestemeow
                 if (label != null)
                 {
                     label.Frame = new CGRect(0, 0, gw, gh);
-                    string txt = key == "stick" ? "" : (key == "abxy" ? "" : key.ToUpper());
+                    string txt = (key == "stick" || key == "abxy") ? "" : key.ToUpper();
                     label.Text = txt;
                 }
                 if (key == "abxy")
                 {
-                    LayoutAbxy(ghost, cw, ch);
+                    LayoutAbxy(ghost, s: ElementScale(key));
                 }
-
-                CGPoint c = GhostCenter(key, cw, ch);
-                ghost.Center = new CGPoint((nfloat)(c.X * cw), (nfloat)(c.Y * ch));
             }
 
             for (int i = 0; i < _chips.Count; i++)
@@ -498,17 +796,100 @@ namespace celestemeow
                 chip.BackgroundColor = _selected == key ? UIColor.White : UIColor.FromRGBA(1f, 1f, 1f, 0.12f);
                 chip.SetTitleColor(_selected == key ? UIColor.Black : UIColor.White, UIControlState.Normal);
             }
+            StyleSnapGrid();
 
-            _sizeSlider.Value = _size[_selected];
-            _opacitySlider.Value = _opacity[_selected];
-            _visibleSwitch.On = _enabled[_selected];
+            bool zonesOn = _selected != null;
+            foreach (KeyValuePair<string, UIView> kv in _zoneBands)
+            {
+                kv.Value.Hidden = !zonesOn;
+            }
+
+            // Popover: visible only while an element is selected AND the
+            // toolbar is up; placed on the OPPOSITE side of the element.
+            bool popOn = _selected != null && _toolbarVisible;
+            _popover.Hidden = !popOn;
+            if (popOn)
+            {
+                CGPoint c = GhostCenter(_selected, safe);
+                bool elementNearTop = (safe.Y + (nfloat)c.Y * ch) < View.Bounds.Height / 2;
+                nfloat pw = Math.Min(460, View.Bounds.Width - 32);
+                nfloat ph = 96;
+                nfloat px = (View.Bounds.Width - pw) / 2;
+                nfloat py = elementNearTop
+                    ? View.Bounds.Height - View.SafeAreaInsets.Bottom - ph - 8
+                    : View.SafeAreaInsets.Top + 64;
+                _popover.Frame = new CGRect(px, py, pw, ph);
+
+                UILabel title = (UILabel)_popover.ViewWithTag(210);
+                if (title != null)
+                {
+                    title.Frame = new CGRect(12, 4, pw - 24, 14);
+                    title.Text = ElementLabel(_selected) + "  ·  drag on canvas · pinch = resize";
+                }
+                UILabel sizeLabel = (UILabel)_popover.ViewWithTag(211);
+                UILabel opLabel = (UILabel)_popover.ViewWithTag(212);
+                UILabel visLabel = (UILabel)_popover.ViewWithTag(213);
+                if (sizeLabel != null)
+                {
+                    sizeLabel.Frame = new CGRect(12, 24, 40, 16);
+                }
+                if (opLabel != null)
+                {
+                    opLabel.Frame = new CGRect(12, 54, 52, 16);
+                }
+                _sizeSlider.Frame = new CGRect(68, 22, pw - 92, 30);
+                _opacitySlider.Frame = new CGRect(68, 52, pw - 180, 30);
+                if (visLabel != null)
+                {
+                    visLabel.Frame = new CGRect(pw - 104, 54, 50, 16);
+                }
+                _visibleSwitch.Frame = new CGRect(pw - 50, 50, 51, 31);
+
+                _sizeSlider.Value = _size[_selected];
+                _opacitySlider.Value = _opacity[_selected];
+                _visibleSwitch.On = _enabled[_selected];
+            }
         }
 
-        private void LayoutAbxy(UIView ghost, nfloat cw, nfloat ch)
+        private string ElementLabel(string key)
         {
-            float s = _overlayScale * _size["abxy"];
+            for (int i = 0; i < ElementKeys.Length; i++)
+            {
+                if (ElementKeys[i] == key)
+                {
+                    return ElementLabels[i];
+                }
+            }
+            return key;
+        }
+
+        private void UpdateGrid()
+        {
+            _grid.Hidden = !(_snap && _showGrid && _toolbarVisible);
+            if (_grid.Hidden)
+            {
+                return;
+            }
+            CGRect s = SafeRect();
+            CGPath path = new CGPath();
+            for (int i = 0; i <= 20; i++)
+            {
+                nfloat x = s.Width * i / 20f;
+                path.MoveToPoint(new CGPoint(s.X + x, s.Y));
+                path.AddLineToPoint(new CGPoint(s.X + x, s.Y + s.Height));
+                nfloat y = s.Height * i / 20f;
+                path.MoveToPoint(new CGPoint(s.X, s.Y + y));
+                path.AddLineToPoint(new CGPoint(s.X + s.Width, s.Y + y));
+            }
+            _grid.Path = path;
+            path.Dispose();
+            _grid.Frame = new CGRect(0, 0, View.Bounds.Width, View.Bounds.Height);
+        }
+
+        private void LayoutAbxy(UIView ghost, float s)
+        {
             float d = 52f * s;
-            float gap = 32f * s;
+            float gap = _buttonGap * s;
             float o = (d + gap) * 0.5f;
             CGRect b = ghost.Bounds;
             nfloat bs = (nfloat)d;
@@ -543,33 +924,6 @@ namespace celestemeow
             }
         }
 
-        private void UpdateGrid()
-        {
-            if (_grid == null)
-            {
-                return;
-            }
-            _grid.Hidden = !_snap;
-            if (!_snap)
-            {
-                return;
-            }
-            CGRect b = _canvas.Bounds;
-            CGPath path = new CGPath();
-            for (int i = 0; i <= 20; i++)
-            {
-                nfloat x = b.Width * i / 20f;
-                path.MoveToPoint(new CGPoint(x, 0));
-                path.AddLineToPoint(new CGPoint(x, b.Height));
-                nfloat y = b.Height * i / 20f;
-                path.MoveToPoint(new CGPoint(0, y));
-                path.AddLineToPoint(new CGPoint(b.Width, y));
-            }
-            _grid.Path = path;
-            path.Dispose();
-            _grid.Frame = b;
-        }
-
         // ---------- geometry (mirrors the native overlay formulas) ----------
 
         private static CGPoint DefaultPos(string key)
@@ -587,14 +941,14 @@ namespace celestemeow
 
         private CGSize EffectiveSize(string key, nfloat cw, nfloat ch)
         {
-            float s = _overlayScale * _size[key];
+            float s = ElementScale(key);
             float k = EditorScale(cw, ch);
             switch (key)
             {
                 case "stick": return new CGSize(130 * s * k, 130 * s * k);
                 case "abxy":
                     float d = 52 * s;
-                    float side = 2 * d + 32 * s;
+                    float side = 2 * d + _buttonGap * s;
                     return new CGSize(side * k, side * k);
                 case "lt":
                 case "rt": return new CGSize(130 * s * k, 50 * s * k);
@@ -607,11 +961,11 @@ namespace celestemeow
             return (float)Math.Min(cw / VirtualW, ch / VirtualH);
         }
 
-        private CGPoint GhostCenter(string key, nfloat cw, nfloat ch)
+        private CGPoint GhostCenter(string key, CGRect safe)
         {
-            CGSize eff = EffectiveSize(key, cw, ch);
-            float halfW = (float)eff.Width / 2f / (float)cw;
-            float halfH = (float)eff.Height / 2f / (float)ch;
+            CGSize eff = EffectiveSize(key, safe.Width, safe.Height);
+            float halfW = (float)eff.Width / 2f / (float)safe.Width;
+            float halfH = (float)eff.Height / 2f / (float)safe.Height;
             CGPoint p = _pos[key];
             double cx = Math.Min(Math.Max(halfW, p.X), 1.0 - halfW);
             double cy = Math.Min(Math.Max(halfH, p.Y), 1.0 - halfH);
@@ -620,34 +974,40 @@ namespace celestemeow
 
         private void SetPos(string key, CGPoint n)
         {
-            nfloat cw = _canvas.Bounds.Width;
-            nfloat ch = _canvas.Bounds.Height;
-            CGSize eff = EffectiveSize(key, cw, ch);
-            float halfW = (float)eff.Width / 2f / (float)cw;
-            float halfH = (float)eff.Height / 2f / (float)ch;
-            double cx = Math.Min(Math.Max(halfW, n.X), 1.0 - halfW);
-            double cy = Math.Min(Math.Max(halfH, n.Y), 1.0 - halfH);
-            _pos[key] = new CGPoint(cx, cy);
+            CGRect safe = SafeRect();
+            CGRect valid = ValidRect();
+            CGSize eff = EffectiveSize(key, safe.Width, safe.Height);
+            double cx = safe.X + n.X * safe.Width;
+            double cy = safe.Y + n.Y * safe.Height;
+            cx = Math.Min(Math.Max(valid.X + eff.Width / 2, cx), valid.GetMaxX() - eff.Width / 2);
+            cy = Math.Min(Math.Max(valid.Y + eff.Height / 2, cy), valid.GetMaxY() - eff.Height / 2);
+            _pos[key] = new CGPoint(
+                (cx - safe.X) / Math.Max(safe.Width, 1),
+                (cy - safe.Y) / Math.Max(safe.Height, 1));
             LayoutAll();
         }
 
-        private CGRect GhostFrame(string key, nfloat cw, nfloat ch)
+        private CGRect GhostFrame(string key, CGRect safe)
         {
-            CGPoint c = GhostCenter(key, cw, ch);
-            CGSize eff = EffectiveSize(key, cw, ch);
-            return new CGRect(c.X * cw - eff.Width / 2, c.Y * ch - eff.Height / 2, eff.Width, eff.Height);
+            CGPoint c = GhostCenter(key, safe);
+            CGSize eff = EffectiveSize(key, safe.Width, safe.Height);
+            return new CGRect(
+                safe.X + (nfloat)(c.X * safe.Width) - (nfloat)(eff.Width / 2),
+                safe.Y + (nfloat)(c.Y * safe.Height) - (nfloat)(eff.Height / 2),
+                (nfloat)eff.Width, (nfloat)eff.Height);
         }
 
         private bool Overlaps(string key, nfloat cw, nfloat ch)
         {
-            CGRect f = GhostFrame(key, cw, ch);
+            CGRect safe = SafeRect();
+            CGRect f = GhostFrame(key, safe);
             foreach (string other in ElementKeys)
             {
                 if (other == key)
                 {
                     continue;
                 }
-                if (f.IntersectsWith(GhostFrame(other, cw, ch)))
+                if (f.IntersectsWith(GhostFrame(other, safe)))
                 {
                     return true;
                 }
@@ -655,7 +1015,108 @@ namespace celestemeow
             return false;
         }
 
-        // ---------- actions ----------
+        private bool TouchesValidEdge(string key, CGRect valid)
+        {
+            CGRect safe = SafeRect();
+            CGRect f = GhostFrame(key, safe);
+            return f.X <= valid.X + 1 || f.GetMaxX() >= valid.GetMaxX() - 1 ||
+                   f.Y <= valid.Y + 1 || f.GetMaxY() >= valid.GetMaxY() - 1;
+        }
+
+        private UIColor AccentFor(string key)
+        {
+            switch (key)
+            {
+                case "abxy": return UIColor.FromRGB(1f, 0.52f, 0.63f);
+                case "lt":
+                case "rt": return UIColor.FromRGB(0.99f, 0.88f, 0.28f);
+                case "menu":
+                case "enter": return UIColor.FromRGB(0.37f, 0.92f, 0.83f);
+                default: return UIColor.White;
+            }
+        }
+
+        // ---------- toolbar show / auto-hide ----------
+
+        private void CanvasTapped()
+        {
+            if (_selected != null)
+            {
+                _selected = null;
+                LayoutAll();
+                KeepToolbar();
+            }
+            else if (_toolbarVisible)
+            {
+                HideToolbar();
+            }
+            else
+            {
+                ShowToolbar();
+            }
+        }
+
+        private void ShowToolbar()
+        {
+            if (_toolbarVisible)
+            {
+                KeepToolbar();
+                return;
+            }
+            _toolbarVisible = true;
+            LayoutChrome();
+            LayoutAll();
+            _toolbar.Hidden = false;
+            _toolbar.Alpha = 0f;
+            UIView.Animate(0.25, delegate { _toolbar.Alpha = 1f; });
+            KeepToolbar();
+        }
+
+        private void HideToolbar()
+        {
+            if (!_toolbarVisible)
+            {
+                return;
+            }
+            _toolbarVisible = false;
+            _popover.Hidden = true;
+            UIView.Animate(0.25, delegate { _toolbar.Alpha = 0f; }, delegate
+            {
+                if (!_toolbarVisible)
+                {
+                    _toolbar.Hidden = true;
+                }
+            });
+            LayoutAll();
+        }
+
+        /// Re-arm the ~3s auto-hide timer. Every interaction invalidates the
+        /// previous timer; hide is skipped while a gesture, slider edit or
+        /// alert is active.
+        private void KeepToolbar()
+        {
+            if (!_toolbarVisible)
+            {
+                return;
+            }
+            _hideToken++;
+            int token = _hideToken;
+            if (_hideTimer != null)
+            {
+                _hideTimer.Invalidate();
+                _hideTimer.Dispose();
+                _hideTimer = null;
+            }
+            _hideTimer = NSTimer.CreateScheduledTimer(3.0, (NSTimer t) =>
+            {
+                if (token == _hideToken && _toolbarVisible && !_interacting && PresentedViewController == null)
+                {
+                    HideToolbar();
+                }
+            });
+        }
+
+        // ---------- actions (draft semantics: nothing persists until Save) ----------
 
         private void Select(string key)
         {
@@ -727,13 +1188,80 @@ namespace celestemeow
             return array;
         }
 
+        private bool IsDirty()
+        {
+            NSDictionary savedPos = _cfg[new NSString("positions")] as NSDictionary;
+            NSDictionary savedSize = _cfg[new NSString("elementSizes")] as NSDictionary;
+            NSDictionary savedOpacity = _cfg[new NSString("elementOpacity")] as NSDictionary;
+            NSDictionary savedEnabled = _cfg[new NSString("elementEnabled")] as NSDictionary;
+
+            foreach (string key in ElementKeys)
+            {
+                NSString k = new NSString(key);
+                CGPoint p = _pos[key];
+                NSDictionary pd = savedPos != null ? savedPos[k] as NSDictionary : null;
+                if (pd != null)
+                {
+                    NSNumber x = pd[new NSString("x")] as NSNumber;
+                    NSNumber y = pd[new NSString("y")] as NSNumber;
+                    if (x != null && y != null &&
+                        (Math.Abs(x.DoubleValue - p.X) > 1e-6 || Math.Abs(y.DoubleValue - p.Y) > 1e-6))
+                    {
+                        return true;
+                    }
+                }
+                else if (p.X != DefaultPos(key).X || p.Y != DefaultPos(key).Y)
+                {
+                    return true;
+                }
+
+                NSNumber savedN = savedSize != null ? savedSize[k] as NSNumber : null;
+                if (savedN != null && Math.Abs((float)savedN.DoubleValue - _size[key]) > 1e-6)
+                {
+                    return true;
+                }
+                NSNumber savedO = savedOpacity != null ? savedOpacity[k] as NSNumber : null;
+                float baseO = savedO != null ? (float)savedO.DoubleValue
+                    : LauncherUI.GetFloat(_cfg, "overlayOpacity", 0.35f);
+                if (Math.Abs(baseO - _opacity[key]) > 1e-6)
+                {
+                    return true;
+                }
+                NSNumber savedE = savedEnabled != null ? savedEnabled[k] as NSNumber : null;
+                bool baseE = savedE == null || savedE.BoolValue;
+                if (baseE != _enabled[key])
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void CancelEdit()
+        {
+            if (IsDirty())
+            {
+                UIAlertController alert = UIAlertController.Create(
+                    "Discard unsaved changes?",
+                    "Your layout edits in this session will be lost.",
+                    UIAlertControllerStyle.Alert);
+                alert.AddAction(UIAlertAction.Create("Keep editing", UIAlertActionStyle.Cancel, delegate { KeepToolbar(); }));
+                alert.AddAction(UIAlertAction.Create("Discard", UIAlertActionStyle.Destructive, delegate { Dismiss(); }));
+                PresentViewController(alert, true, null);
+            }
+            else
+            {
+                Dismiss();
+            }
+        }
+
         private void ConfirmReset()
         {
             UIAlertController alert = UIAlertController.Create(
                 "Reset to default layout?",
                 "All elements return to Default positions, sizes and opacity. Save to keep it.",
                 UIAlertControllerStyle.Alert);
-            alert.AddAction(UIAlertAction.Create("Cancel", UIAlertActionStyle.Cancel, null));
+            alert.AddAction(UIAlertAction.Create("Cancel", UIAlertActionStyle.Cancel, delegate { KeepToolbar(); }));
             alert.AddAction(UIAlertAction.Create("Reset", UIAlertActionStyle.Destructive, delegate
             {
                 foreach (string key in ElementKeys)
@@ -744,6 +1272,7 @@ namespace celestemeow
                     _enabled[key] = true;
                 }
                 LayoutAll();
+                KeepToolbar();
             }));
             PresentViewController(alert, true, null);
         }
@@ -756,22 +1285,6 @@ namespace celestemeow
             {
                 d();
             }
-        }
-
-        private UIButton MakeButton(string title, Action action)
-        {
-            UIButton b = UIButton.FromType(UIButtonType.System);
-            b.SetTitle(title, UIControlState.Normal);
-            b.SetTitleColor(UIColor.White, UIControlState.Normal);
-            b.Font = UIFont.SystemFontOfSize(13);
-            b.BackgroundColor = UIColor.FromRGBA(1f, 1f, 1f, 0.12f);
-            b.Layer.CornerRadius = 8;
-            b.TouchUpInside += delegate
-            {
-                LauncherUI.Haptic();
-                action();
-            };
-            return b;
         }
     }
 }
