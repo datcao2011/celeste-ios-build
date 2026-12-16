@@ -53,13 +53,15 @@ struct OverlayEditorView: View {
 
     private let overlapColor = Color(red: 1.00, green: 0.30, blue: 0.30)
 
+    /// Fixed header band: action row (52) + element chips row (48).
+    private let headerHeight: CGFloat = 100
+
     var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()   // background only — content stays inside the safe area
 
+            // Content column sits below the fixed header band…
             VStack(spacing: 0) {
-                header
-                    .zIndex(10)          // top-most: canvas/overlays never cover the bar
                 editorCanvas
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                     .overlay(RoundedRectangle(cornerRadius: 18)
@@ -68,6 +70,16 @@ struct OverlayEditorView: View {
                 controls
                     .layoutPriority(1)   // canvas shrinks first; sliders never clipped
             }
+            .padding(.top, headerHeight)
+
+            // …while the header is the TOP-MOST ZStack child: SwiftUI
+            // hit-tests later siblings first, so NOTHING in the content
+            // column (canvas ghosts, scroll views, overlays) can ever
+            // steal a touch from the toolbar buttons.
+            header
+                .frame(height: headerHeight, alignment: .top)
+                .background(Color.black)
+                .zIndex(10)
         }
         .onAppear { original = config }
         .alert("Reset to default layout?", isPresented: $confirmReset) {

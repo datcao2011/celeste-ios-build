@@ -365,20 +365,29 @@ namespace celestemeow
         private void LayoutChrome()
         {
             nfloat w = View.Bounds.Width;
+            nfloat safeL = View.SafeAreaInsets.Left;
+            nfloat safeR = View.SafeAreaInsets.Right;
 
+            // Toolbar row: y 10..46 (title + action buttons). Respect the
+            // leading/trailing safe-area insets (notch side in landscape).
             UILabel title = (UILabel)View.ViewWithTag(300);
             if (title != null)
             {
-                title.Frame = new CGRect(16, 12, Math.Max(120, w - 360), 30);
+                title.Frame = new CGRect(16 + safeL, 10, Math.Max(120, w - safeL - safeR - 360), 36);
             }
-            _snapButton.Frame = new CGRect(w - 330, 12, 74, 32);
-            _resetButton.Frame = new CGRect(w - 250, 12, 74, 32);
-            _cancelButton.Frame = new CGRect(w - 170, 12, 74, 32);
-            _saveButton.Frame = new CGRect(w - 90, 12, 74, 32);
+            _snapButton.Frame = new CGRect(w - safeR - 330, 10, 74, 36);
+            _resetButton.Frame = new CGRect(w - safeR - 250, 10, 74, 36);
+            _cancelButton.Frame = new CGRect(w - safeR - 170, 10, 74, 36);
+            _saveButton.Frame = new CGRect(w - safeR - 90, 10, 74, 36);
             _snapButton.BackgroundColor = _snap ? UIColor.White : UIColor.FromRGBA(1f, 1f, 1f, 0.12f);
             _snapButton.SetTitleColor(_snap ? UIColor.Black : UIColor.White, UIControlState.Normal);
 
-            _chipsScroll.Frame = new CGRect(0, 0, w, 44);
+            // Element chips live in their OWN row BELOW the toolbar
+            // (y 52..96). They must never overlap the toolbar buttons: this
+            // scroll used to sit at y=0 on top of them, swallowing every
+            // touch aimed at Snap/Reset/Cancel/Save.
+            _chipsScroll.Frame = new CGRect(0, 52, w, 44);
+            _chipsScroll.ContentInset = new UIEdgeInsets(0, safeL, 0, safeR);
 
             UILabel sizeLabel = (UILabel)View.ViewWithTag(301);
             UILabel opLabel = (UILabel)View.ViewWithTag(302);
@@ -427,7 +436,9 @@ namespace celestemeow
             nfloat w = View.Bounds.Width;
             nfloat hh = View.Bounds.Height;
 
-            _canvas.Frame = new CGRect(16, 52, w - 32, hh - 52 - 100);
+            // Canvas starts below the chips row (toolbar 46 + chips 44 + gap).
+            _canvas.Frame = new CGRect(16 + View.SafeAreaInsets.Left, 104,
+                w - View.SafeAreaInsets.Left - View.SafeAreaInsets.Right - 32, hh - 104 - 100);
             UpdateGrid();
 
             nfloat cw = _canvas.Bounds.Width;
