@@ -683,7 +683,7 @@ namespace celestemeow
             {
                 CAShapeLayer shape = new CAShapeLayer();
                 shape.FillColor = UIColor.FromRGBA(0f, 0f, 0f, 0.35f).CGColor;
-                shape.FillRule = "even-odd";
+                shape.FillRule = new NSString("even-odd");
                 _letterbox.Layer.AddSublayer(shape);
             }
             CAShapeLayer existing = _letterbox.Layer.Sublayers[0] as CAShapeLayer;
