@@ -113,6 +113,7 @@ namespace celestemeow
         private UIView _bgImage;         // may stay null when asset absent
         private UIView _letterbox;
         private UIView _frameBorder;
+        private UILabel _hintLabel;
         private UIView _toolbar;
         private UIScrollView _toolbarScroll;
         private UIView _popover;
@@ -259,6 +260,16 @@ namespace celestemeow
             border.Tag = 911;
             View.AddSubview(border);
             _frameBorder = border;
+
+            // Faint hint: the toolbar is hidden by default, tell the user how
+            // to reveal it (tap any empty spot of the canvas).
+            _hintLabel = new UILabel();
+            _hintLabel.Text = "Tap anywhere to open the toolbox";
+            _hintLabel.Font = UIFont.SystemFontOfSize(13);
+            _hintLabel.TextAlignment = UITextAlignment.Center;
+            _hintLabel.TextColor = UIColor.FromRGBA(1f, 1f, 1f, 0.45f);
+            _hintLabel.UserInteractionEnabled = false;
+            View.AddSubview(_hintLabel);
         }
 
         private void BuildCanvas()
@@ -646,6 +657,19 @@ namespace celestemeow
             }
             _letterbox.Frame = b;
             UpdateLetterbox();
+
+            // CRITICAL: the canvas must cover the full screen. A zero-frame
+            // parent silently blocks hit-testing for ALL its subviews (the
+            // ghosts stay visible but every touch dies here — the frozen
+            // editor bug).
+            _canvas.Frame = b;
+            _canvas.UserInteractionEnabled = true;
+
+            if (_hintLabel != null)
+            {
+                _hintLabel.Frame = new CGRect(32, h * 0.42f, w - 64, 20);
+                _hintLabel.Hidden = _toolbarVisible || _selected != null;
+            }
 
             _toolbar.Frame = new CGRect(0, ins.Top, w, 56);
             _toolbarScroll.Frame = new CGRect(0, 0, w, 56);
