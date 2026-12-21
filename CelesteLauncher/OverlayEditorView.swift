@@ -58,7 +58,6 @@ struct OverlayEditorView: View {
     @State private var pinchStartSize: Float?
 
     private let overlapColor = Color(red: 1.00, green: 0.30, blue: 0.30)
-    private let redZoneColor = Color(red: 1.00, green: 0.20, blue: 0.20)
     private let barBackground = Color.black.opacity(0.82)
 
     var body: some View {
@@ -74,13 +73,6 @@ struct OverlayEditorView: View {
 
                 ForEach(OverlayElement.allCases) { element in
                     elementGhost(element, geo: geo)
-                }
-
-                if selected != nil {
-                    safeZones(geo)
-                        .allowsHitTesting(false)
-                        .zIndex(5)
-                        .transition(.opacity)
                 }
 
                 if toolbarVisible {
@@ -119,12 +111,6 @@ struct OverlayEditorView: View {
         return CGRect(x: ins.leading, y: ins.top,
                       width: max(0, geo.size.width - ins.leading - ins.trailing),
                       height: max(0, geo.size.height - ins.top - ins.bottom))
-    }
-
-    /// Drop-valid rect: safe area minus the minimum margins (12pt top/sides,
-    /// 20pt bottom) — everything outside is drawn RED while editing.
-    private func validRect(_ geo: GeometryProxy) -> CGRect {
-        safeRect(geo).inset(by: UIEdgeInsets(top: 12, left: 12, bottom: 20, right: 12))
     }
 
     /// Largest centered 16:9 rect = where the game really renders.
@@ -212,12 +198,10 @@ struct OverlayEditorView: View {
     @ViewBuilder
     private func elementGhost(_ element: OverlayElement, geo: GeometryProxy) -> some View {
         let safe = safeRect(geo)
-        let valid = validRect(geo)
         let frame = OverlayGeometry.frame(of: element, in: safe, config: draft)
         let isSelected = selected == element
         let isHidden = !OverlayGeometry.isEnabled(of: element, config: draft)
         let isOverlapping = isSelected && overlaps(element, safe: safe)
-        let edgeTinted = isSelected && touchesValidEdge(element, safe: safe, valid: valid)
 
         Group {
             switch element {
@@ -251,13 +235,8 @@ struct OverlayEditorView: View {
         )
         .shadow(color: (isSelected && !isOverlapping) ? element.accent.opacity(0.8) : .clear,
                 radius: 12)
-        .overlay(
-            // Red tint while the element presses against a safe-zone edge.
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(edgeTinted ? redZoneColor.opacity(0.9) : .clear, lineWidth: 3)
-        )
         .onTapGesture { select(element) }
-        .gesture(dragGesture(element, safe: safe, valid: valid))
+        .gesture(dragGesture(element, safe: safe))
         .simultaneousGesture(pinchGesture(element))
         .position(x: frame.midX, y: frame.midY)
     }
@@ -311,7 +290,7 @@ struct OverlayEditorView: View {
                     nx = OverlayGeometry.snap(nx)
                     ny = OverlayGeometry.snap(ny)
                 }
-                setPos(Vec2(x: nx, y: ny), element: element, safe: safe, valid: valid)
+                setPos(Vec2(x: nx, y: ny), element: element, safe: safe)
             }
             .onEnded { _ in
                 dragStartNorm = nil
@@ -340,23 +319,18 @@ struct OverlayEditorView: View {
             }
     }
 
-    /// Clamp live to the valid rect (safe area + margins) so an element can
-    /// never be dropped inside a red zone.
-    private func setPos(_ pos: Vec2, element: OverlayElement, safe: CGRect, valid: CGRect) {
+    /// Clamp live to the safe-area rect so an element can never be dragged
+    /// outside it (positions stay normalized to the safe rect — same contract
+    /// as the native overlay). No extra margins, no red forbidden zones.
+    private func setPos(_ pos: Vec2, element: OverlayElement, safe: CGRect) {
         let size = OverlayGeometry.effectiveSize(of: element, config: draft)
         var cx = safe.minX + CGFloat(pos.x) * safe.width
         var cy = safe.minY + CGFloat(pos.y) * safe.height
-        cx = min(max(valid.minX + size.width / 2, cx), valid.maxX - size.width / 2)
-        cy = min(max(valid.minY + size.height / 2, cy), valid.maxY - size.height / 2)
+        cx = min(max(safe.minX + size.width / 2, cx), safe.maxX - size.width / 2)
+        cy = min(max(safe.minY + size.height / 2, cy), safe.maxY - size.height / 2)
         draft.positions[element.rawValue] =
             Vec2(x: Float((cx - safe.minX) / max(safe.width, 1)),
                  y: Float((cy - safe.minY) / max(safe.height, 1)))
-    }
-
-    private func touchesValidEdge(_ element: OverlayElement, safe: CGRect, valid: CGRect) -> Bool {
-        let f = OverlayGeometry.frame(of: element, in: safe, config: draft)
-        return f.minX <= valid.minX + 1 || f.maxX >= valid.maxX - 1 ||
-               f.minY <= valid.minY + 1 || f.maxY >= valid.maxY - 1
     }
 
     private func select(_ element: OverlayElement) {
@@ -372,43 +346,6 @@ struct OverlayEditorView: View {
         return OverlayElement.allCases.contains { other in
             other != element && f.intersects(OverlayGeometry.frame(of: other, in: safe, config: draft))
         }
-    }
-
-    // MARK: - Red safe zones (notch/island + home strip + min margins)
-
-    @ViewBuilder
-    private func safeZones(_ geo: GeometryProxy) -> some View {
-        let s = geo.size
-        let v = validRect(geo)
-        ZStack {
-            zoneBand(CGRect(x: 0, y: 0, width: s.width, height: v.minY))
-            zoneBand(CGRect(x: 0, y: v.maxY, width: s.width, height: s.height - v.maxY))
-            if v.minX > 0 {
-                zoneBand(CGRect(x: 0, y: v.minY, width: v.minX, height: v.height))
-            }
-            if v.maxX < s.width {
-                zoneBand(CGRect(x: v.maxX, y: v.minY, width: s.width - v.maxX, height: v.height))
-            }
-        }
-    }
-
-    private func zoneBand(_ frame: CGRect) -> some View {
-        HatchLines(spacing: 9)
-            .stroke(redZoneColor.opacity(0.40),
-                    style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-            .background(Rectangle().fill(redZoneColor.opacity(0.14)))
-            .frame(width: frame.width, height: frame.height)
-            .position(x: frame.midX, y: frame.midY)
-            .overlay(
-                Group {
-                    if frame.height >= 18 && frame.width > 90 {
-                        Text("UNSAFE")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundColor(redZoneColor.opacity(0.75))
-                            .position(x: frame.midX, y: frame.midY)
-                    }
-                }
-            )
     }
 
     // MARK: - Toolbar (auto-hide, top-most)

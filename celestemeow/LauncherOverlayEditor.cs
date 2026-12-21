@@ -123,7 +123,6 @@ namespace celestemeow
         private readonly List<UIButton> _chips = new List<UIButton>();
         private UIButton _snapButton;
         private UIButton _gridButton;
-        private readonly Dictionary<string, UIView> _zoneBands = new Dictionary<string, UIView>();
         private CAShapeLayer _grid;
         private readonly Dictionary<string, UIView> _ghosts = new Dictionary<string, UIView>();
 
@@ -176,7 +175,6 @@ namespace celestemeow
 
             BuildBackground();
             BuildCanvas();
-            BuildZones();
             BuildToolbar();
             BuildPopover();
         }
@@ -201,14 +199,6 @@ namespace celestemeow
 
         /// Drop-valid rect: safe area minus the minimum margins (12pt top and
         /// sides, 20pt bottom) — everything outside is drawn RED while editing.
-        private CGRect ValidRect()
-        {
-            CGRect s = SafeRect();
-            return new CGRect(s.X + 12, s.Y + 12,
-                Math.Max(0, s.Width - 24),
-                Math.Max(0, s.Height - 32));
-        }
-
         /// Largest centered 16:9 rect = where the game really renders.
         private CGRect GameFrame()
         {
@@ -409,30 +399,6 @@ namespace celestemeow
             ghost.AddGestureRecognizer(pinch);
 
             return ghost;
-        }
-
-        private void BuildZones()
-        {
-            string[] zones = { "top", "bottom", "left", "right" };
-            foreach (string z in zones)
-            {
-                UIView band = new UIView();
-                band.BackgroundColor = UIColor.FromRGBA(1f, 0.20f, 0.20f, 0.14f);
-                band.UserInteractionEnabled = false;
-                band.Hidden = true;
-
-                UILabel l = new UILabel();
-                l.Text = "UNSAFE";
-                l.Font = UIFont.BoldSystemFontOfSize(9);
-                l.TextColor = UIColor.FromRGBA(1f, 0.20f, 0.20f, 0.75f);
-                l.TextAlignment = UITextAlignment.Center;
-                l.Tag = 201;
-                l.UserInteractionEnabled = false;
-                band.AddSubview(l);
-
-                View.AddSubview(band);
-                _zoneBands[z] = band;
-            }
         }
 
         private void BuildToolbar()
@@ -680,17 +646,6 @@ namespace celestemeow
             }
             _toolbar.Alpha = _toolbarVisible ? 1f : 0f;
             _toolbar.Hidden = !_toolbarVisible;
-
-            foreach (KeyValuePair<string, UIView> kv in _zoneBands)
-            {
-                kv.Value.Frame = ZoneFrame(kv.Key);
-                UILabel l = (UILabel)kv.Value.ViewWithTag(201);
-                if (l != null)
-                {
-                    l.Frame = kv.Value.Bounds;
-                    l.Hidden = kv.Value.Bounds.Height < 18 || kv.Value.Bounds.Width < 90;
-                }
-            }
         }
 
         /// Dim bars OUTSIDE the centered 16:9 game frame (even-odd fill).
@@ -738,19 +693,6 @@ namespace celestemeow
             }
         }
 
-        private CGRect ZoneFrame(string zone)
-        {
-            CGRect s = View.Bounds;
-            CGRect v = ValidRect();
-            switch (zone)
-            {
-                case "top": return new CGRect(0, 0, s.Width, v.Y);
-                case "bottom": return new CGRect(0, v.GetMaxY(), s.Width, Math.Max(0, s.Height - v.GetMaxY()));
-                case "left": return new CGRect(0, v.Y, v.X, v.Height);
-                default: return new CGRect(v.GetMaxX(), v.Y, Math.Max(0, s.Width - v.GetMaxX()), v.Height);
-            }
-        }
-
         // ---------- element layout / rendering ----------
 
         private void LayoutAll()
@@ -760,7 +702,6 @@ namespace celestemeow
                 return;
             }
             CGRect safe = SafeRect();
-            CGRect valid = ValidRect();
             nfloat cw = safe.Width;
             nfloat ch = safe.Height;
             if (cw < 1 || ch < 1)
@@ -784,17 +725,14 @@ namespace celestemeow
                 bool isSel = _selected == key;
                 bool isOn = _enabled[key];
                 bool overlap = isSel && Overlaps(key, cw, ch);
-                bool edge = isSel && TouchesValidEdge(key, valid);
 
                 ghost.Alpha = (nfloat)(_opacity[key] * (isOn ? 1.0 : 0.18));
-                ghost.Layer.BorderColor = edge
-                    ? UIColor.FromRGBA(1f, 0.20f, 0.20f, 0.9f).CGColor
-                    : overlap
-                        ? UIColor.Red.CGColor
-                        : isSel
-                            ? AccentFor(key).CGColor
-                            : UIColor.FromRGBA(1f, 1f, 1f, 0.25f).CGColor;
-                ghost.Layer.BorderWidth = edge ? 3f : (isSel ? 2f : 1.5f);
+                ghost.Layer.BorderColor = overlap
+                    ? UIColor.Red.CGColor
+                    : isSel
+                        ? AccentFor(key).CGColor
+                        : UIColor.FromRGBA(1f, 1f, 1f, 0.25f).CGColor;
+                ghost.Layer.BorderWidth = isSel ? 2f : 1.5f;
                 ghost.Layer.CornerRadius = key == "stick" ? gw / 2 : 10;
                 ghost.Layer.ShadowColor = (isSel && !overlap) ? AccentFor(key).CGColor : UIColor.Clear.CGColor;
                 ghost.Layer.ShadowOpacity = (isSel && !overlap) ? 0.8f : 0f;
@@ -824,12 +762,6 @@ namespace celestemeow
                 chip.SetTitleColor(_selected == key ? UIColor.Black : UIColor.White, UIControlState.Normal);
             }
             StyleSnapGrid();
-
-            bool zonesOn = _selected != null;
-            foreach (KeyValuePair<string, UIView> kv in _zoneBands)
-            {
-                kv.Value.Hidden = !zonesOn;
-            }
 
             // Popover: visible only while an element is selected AND the
             // toolbar is up; placed on the OPPOSITE side of the element.
@@ -1006,12 +938,11 @@ namespace celestemeow
         private void SetPos(string key, CGPoint n)
         {
             CGRect safe = SafeRect();
-            CGRect valid = ValidRect();
             CGSize eff = EffectiveSize(key, safe.Width, safe.Height);
             double cx = safe.X + n.X * safe.Width;
             double cy = safe.Y + n.Y * safe.Height;
-            cx = Math.Min(Math.Max(valid.X + eff.Width / 2, cx), valid.GetMaxX() - eff.Width / 2);
-            cy = Math.Min(Math.Max(valid.Y + eff.Height / 2, cy), valid.GetMaxY() - eff.Height / 2);
+            cx = Math.Min(Math.Max(safe.X + eff.Width / 2, cx), safe.GetMaxX() - eff.Width / 2);
+            cy = Math.Min(Math.Max(safe.Y + eff.Height / 2, cy), safe.GetMaxY() - eff.Height / 2);
             _pos[key] = new CGPoint(
                 (cx - safe.X) / Math.Max(safe.Width, 1),
                 (cy - safe.Y) / Math.Max(safe.Height, 1));
@@ -1044,14 +975,6 @@ namespace celestemeow
                 }
             }
             return false;
-        }
-
-        private bool TouchesValidEdge(string key, CGRect valid)
-        {
-            CGRect safe = SafeRect();
-            CGRect f = GhostFrame(key, safe);
-            return f.X <= valid.X + 1 || f.GetMaxX() >= valid.GetMaxX() - 1 ||
-                   f.Y <= valid.Y + 1 || f.GetMaxY() >= valid.GetMaxY() - 1;
         }
 
         private UIColor AccentFor(string key)
